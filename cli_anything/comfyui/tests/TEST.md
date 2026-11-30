@@ -12,8 +12,8 @@ RTX 3090, reachable from WSL at `127.0.0.1:8188`, 1805 node types installed.
 
 ## Inventory plan
 
-- `test_core.py` — 244 unit tests, synthetic graphs and a fake client, no server
-- `test_full_e2e.py` — ~40 tests against the real server, including subprocess
+- `test_core.py` — 261 unit tests, synthetic graphs and a fake client, no server
+- `test_full_e2e.py` — ~41 tests against the real server, including subprocess
 
 ## Unit test plan (`test_core.py`)
 
@@ -599,3 +599,45 @@ conversion instead of refused.
   prefixed ids, `deps` reporting the expansion, and a full render from the
   expanded graph whose downloaded file is checked for PNG magic bytes.
 - Version pins updated 0.16.0 → 0.17.0 in both test files.
+
+## 2026-11-30 — v0.18.0: `review`
+
+The last "not implemented" item from 0.1.0, now built: judging what came back.
+A sweep of twelve variants could only be judged by opening twelve files.
+
+- **`review contact`** — ONE thumbnail grid of the images a render produced.
+  From a PROMPT_ID (default: the session's last prompt) — whose image outputs
+  are fetched from the server, filtered to the image buckets so the video is
+  never dead weight in the scratch dir — or `--from DIR` over downloaded
+  files. `--cols`/`--thumb` shape the grid; the sheet is named after its
+  origin (`contact-<pid>.png`, `contact-sheet.png`); unreadable files are
+  reported per tile and skipped, and NOTHING readable is an error.
+- **`review frames VIDEO`** — evenly spaced (`--count`, default 8, mid-slice
+  timestamps) frame samples of a produced video via ffmpeg/ffprobe
+  (seek-then-grab, one invocation per frame), composed by the same composer.
+  A failed frame is reported with its timestamp and the rest kept; a probe
+  that reads no duration, or every frame failing, refuses with the reasons.
+- New core module `core/review.py`: `is_image`/`is_video`,
+  `images_in_dir`, `fetch_images` (image buckets only, verified by the same
+  `run_core.fetch` re-stat), `make_sheet` (Pillow; per-tile failure report),
+  `sample_frames` (ffmpeg/ffprobe on PATH, per-frame keep-going).
+  Pillow is an OPTIONAL extra (`pip install 'cli-anything-comfyui[review]'`)
+  and the refusal message IS the install command; frame sampling refuses by
+  name when ffmpeg/ffprobe are not on PATH.
+- 17 new unit tests in `test_core.py` (261 total, all passing): extension
+  truth (gif rides in both buckets), directory walk sorted with non-images
+  ignored, grid geometry (2x2 grid of 64px tiles, padding included), unreadable
+  + missing tiles reported while good ones survive, all-failing and empty
+  inputs refused, cols/thumb bounds, the no-Pillow refusal naming the extra,
+  image-bucket-only fetch (video never downloaded), evenly spaced seeks with
+  an ffprobe fake, frame 5 of 8 failing and the other seven surviving,
+  all-frames-failing refused, ffmpeg-absent refused by name, zero/missing
+  count and file refused, unprobeable file refused with ffprobe's stderr, the
+  CLI contact path against a fake server with REAL pngs (video bucket never
+  fetched), `--from` + `-o`, every failure path exiting 1, and the frames CLI
+  path with the default `frames-<name>` output.
+- 2 new E2E tests in `test_full_e2e.py` (not part of the CI gate): a contact
+  sheet of a real two-variant sweep (PIL verifies the composed PNG) and frame
+  sampling of a real ffmpeg-generated clip through the installed command.
+  Both fail, per policy, when the server (or ffmpeg) is missing.
+- Version pins updated 0.17.0 → 0.18.0 in both test files.

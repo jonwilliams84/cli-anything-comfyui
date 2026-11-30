@@ -2,6 +2,57 @@
 
 All notable changes to this project are documented here.
 
+## [0.18.0] — 2026-11-30
+
+**`review`** — the last remaining item from the original "Not implemented"
+list, now built. Until this release the harness could queue renders and NAME
+what came back (`run --download`, `history outputs`), but judging a sweep of
+twelve variants meant opening twelve files by hand. The archived driver
+scripts contain 27 hand-rolled PIL contact-sheet composers and 45 ffmpeg
+shells; that loop is now a command pair.
+
+- **`review contact [PROMPT_ID] [--from DIR]`** — ONE thumbnail grid of the
+  images a render produced. From a history entry (default: the session's last
+  prompt): the image outputs are fetched from the server and verified, with
+  the video bucket filtered out so a produced film is never megabytes of dead
+  weight in the scratch dir — or from `--from DIR` over files already
+  downloaded (the natural compose with `sweep --download`). `--cols` and
+  `--thumb` shape the grid, `--download` keeps the fetched originals instead
+  of a scratch directory, and the sheet is named after where it came from
+  (`contact-<prompt_id>.png`, `contact-sheet.png`). Unreadable or missing
+  files are reported per tile and skipped — losing tile 7 of 12 must not lose
+  the sheet — but NOTHING readable is an error: a sheet of nothing is a lie,
+  and a directory of nothing never prints as an empty one. Exits 1, so
+  `review contact … && upload-it` chains stop.
+- **`review frames VIDEO [--count N]`** — evenly spaced frame samples of a
+  produced video composed into the same kind of strip: N seeks at mid-slice
+  timestamps (8 by default; frame 0 is a slice's middle, not the poster frame),
+  one seek-then-grab ffmpeg invocation per frame so the container is not
+  decoded N times, then composed by `review contact`'s composer. A frame that
+  fails to extract is reported with its timestamp and the rest kept — the
+  windows rule — while ffprobe reading no duration, or every frame failing,
+  refuses with the reasons instead of a bare subprocess error.
+- New core module `core/review.py`: `make_sheet` (the composer — grid
+  geometry, per-tile failure report), `sample_frames` (the ffprobe + ffmpeg
+  seam), `fetch_images` (image-bucket-only fetch, verified like
+  `run_core.fetch`), `images_in_dir`, `is_image`/`is_video` — gifs ride in
+  both, because some packs write animated previews and other flat stills.
+- **Dependencies stay honest.** The sheet needs Pillow, which ships as an
+  optional extra — `pip install 'cli-anything-comfyui[review]'` — and the
+  refusal MESSAGE is that exact command, so the first thing you see on a
+  bare install is the fix, not an ImportError traceback. Frame sampling
+  further needs ffmpeg/ffprobe on PATH and refuses by name when they are
+  missing. The core install (click, prompt-toolkit) is unchanged.
+- 17 new unit tests in `test_core.py` (261 total, all passing; coverage 98%):
+  grid geometry, per-tile failure survival, the all-fail and empty refusals,
+  the no-Pillow refusal naming the extra, image-bucket-only fetch, even seek
+  spacing with a faked ffprobe, frame-level keep-going, ffmpeg-absent,
+  unprobeable-file, and the CLI paths for both commands including every
+  exit-1 branch. 2 new E2E tests: a sheet over a real two-variant sweep and
+  frame sampling of a real ffmpeg-generated clip.
+- REPL help, README.md, COMFYUI.md (a new SOP section) and TEST.md updated;
+  "Not built yet" loses its last command entry. Version pins 0.17.0 → 0.18.0.
+
 ## [0.17.0] — 2026-09-17
 
 Subgraph expansion — the first "not built yet" item from 0.1.0, finally built.

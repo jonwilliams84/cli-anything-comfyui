@@ -8,10 +8,13 @@ from __future__ import annotations
 import itertools
 import json as _json
 import os
+import re
 import sys
+import tempfile
 
 import click
 
+from cli_anything.comfyui.core import review as review_core
 from cli_anything.comfyui.core import run as run_core
 from cli_anything.comfyui.core import session as session_core
 from cli_anything.comfyui.core import workflow as wf
@@ -23,7 +26,7 @@ from cli_anything.comfyui.utils.comfyui_backend import (
     outputs_of,
 )
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
@@ -1568,6 +1571,139 @@ def userdata_copy_cmd(ctx, path, to, no_overwrite, json_):
     emit(ctx, {"copied": path, "to": to, "bytes": len(blob)}, f"copied {path} -> {to}")
 
 
+# ---------------------------------------------------------------------- review
+
+
+@cli.group()
+def review():
+    """Contact sheets and frame sampling of what the server produced."""
+
+
+@review.command("contact")
+@click.argument("prompt_id", required=False)
+@click.option(
+    "--from",
+    "from_dir",
+    type=click.Path(file_okay=False),
+    default=None,
+    help="Build the sheet from the image files in this local directory instead "
+    "of a history entry — usually a `run --download` target.",
+)
+@click.option(
+    "--download",
+    "dest",
+    default=None,
+    help="Keep the fetched originals in this directory (default: a scratch "
+    "directory the payload names).",
+)
+@click.option("--cols", default=4, show_default=True, type=int, help="Tiles per row.")
+@click.option("--thumb", default=256, show_default=True, type=int, help="Tile edge, pixels.")
+@click.option("-o", "--out", default=None, help="Write the sheet here.")
+@json_option
+@click.pass_context
+def review_contact(ctx, prompt_id, from_dir, dest, cols, thumb, out, json_):
+    """One thumbnail grid of the images a render produced.
+
+    Judging a sweep's twelve variants used to mean opening twelve files. The
+    sheet is named after where it came from: `contact-<prompt_id>.png` from a
+    history entry, `contact-sheet.png` from --from.
+
+    Sources: PROMPT_ID (default: the session's last prompt) — its image
+    outputs are fetched from every bucket — or --from DIR over files already
+    on disk. Video and audio outputs are not fetched; a sheet is images.
+    """
+    _merge_json(ctx, json_)
+    if from_dir:
+        origin = from_dir
+        try:
+            paths = review_core.images_in_dir(from_dir)
+        except ComfyError as exc:
+            die(str(exc))
+        payload = {"origin": origin, "image_count": len(paths), "images": paths}
+    else:
+        pid = prompt_id or _state(ctx).get("last_prompt_id")
+        if not pid:
+            die("give a prompt id (history list) or --from DIR")
+        try:
+            entry = (client(ctx).history(pid) or {}).get(pid)
+        except ComfyError as exc:
+            die(str(exc))
+        if not entry:
+            die(f"no history for prompt {pid} — it may still be queued (queue list)")
+        files = outputs_of(entry)
+        dest = dest or tempfile.mkdtemp(prefix="comfy-review-")
+        try:
+            fetched = review_core.fetch_images(client(ctx), files, dest)
+        except ComfyError as exc:
+            die(str(exc))
+        paths = [g["path"] for g in fetched["files"] if g.get("ok")]
+        origin = pid
+        payload = {
+            "origin": pid,
+            "output_count": len(files),
+            "image_count": len(paths),
+            "scratch": fetched["dir"],
+            "downloaded": fetched["downloaded"],
+        }
+    out = out or f"contact-{re.sub(r'[^A-Za-z0-9._-]+', '_', str(origin))}.png"
+    try:
+        res = review_core.make_sheet(paths, out, cols=cols, thumb=thumb)
+    except ComfyError as exc:
+        die(str(exc))
+    payload = {**payload, **res}
+    lines = [
+        f"{res['tiles']} image(s) from {origin} -> {res['out']} "
+        f"({res['width']}x{res['height']}, {res['bytes']:,} bytes)"
+    ]
+    if payload.get("downloaded") is not None:
+        lines.append(f"  fetched {payload['downloaded']} image(s) to {payload['scratch']}")
+    for f in res["failed"][:10]:
+        lines.append(f"  unreadable: {f['path']}")
+    emit(ctx, payload, lines)
+
+
+@review.command("frames")
+@click.argument("video", type=click.Path())
+@click.option(
+    "--count", default=8, show_default=True, type=int, help="Evenly spaced frames to sample."
+)
+@click.option("--cols", default=4, show_default=True, type=int, help="Tiles per row.")
+@click.option("--thumb", default=256, show_default=True, type=int, help="Tile edge, pixels.")
+@click.option("-o", "--out", default=None, help="Write the sheet here (default frames-<name>.png).")
+@json_option
+@click.pass_context
+def review_frames(ctx, video, count, cols, thumb, out, json_):
+    """Sample frames from a produced video into ONE contact sheet.
+
+    VIDEO is a local file — usually a `run --download` output. Extraction
+    shells out to ffmpeg/ffprobe (both on PATH) at evenly spaced timestamps;
+    the frames are then composed by the same composer `review contact` uses.
+    A frame that fails to extract is reported and the rest kept.
+    """
+    _merge_json(ctx, json_)
+    try:
+        sampled = review_core.sample_frames(video, count=count)
+        out = out or "frames-" + os.path.splitext(os.path.basename(video))[0] + ".png"
+        res = review_core.make_sheet(sampled["frames"], out, cols=cols, thumb=thumb)
+    except ComfyError as exc:
+        die(str(exc))
+    payload = {
+        "video": sampled["video"],
+        "duration_s": sampled["duration_s"],
+        "count": sampled["count"],
+        "frames_dir": sampled["dir"],
+        "frame_failures": sampled["failed"],
+        **res,
+    }
+    lines = [
+        f"{res['tiles']} frame(s) of {sampled['video']} "
+        f"({sampled['duration_s']:.2f}s) -> {res['out']} ({res['bytes']:,} bytes)"
+    ]
+    for f in sampled["failed"][:10]:
+        lines.append(f"  frame at {f['at_s']}s: {f['error']}")
+    emit(ctx, payload, lines)
+
+
 # ---------------------------------------------------------------------- models
 
 
@@ -1682,6 +1818,7 @@ def repl(ctx):
         "assets": "upload / mask / download",
         "userdata": "list / get / put / move / copy / delete",
         "models": "installed models",
+        "review": "contact / frames — sheets of produced images and video frame samples",
         "traps": "recorded failure modes",
         "help": "this list",
         "exit": "leave",

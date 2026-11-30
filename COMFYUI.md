@@ -108,8 +108,12 @@ lines in which **66 re-implement `queue_prompt`, 62 re-implement history polling
                (move is the server's POST /userdata/{path}/move/{to}; copy is a
                GET and a PUT, because the API has no copy route)
     models     what is installed, per folder
-    review     sample frames from produced media into a contact sheet (NOT BUILT
-               yet — needs an imaging dependency the harness deliberately lacks)
+    review     contact / frames — ONE thumbnail grid of the images a render
+               (or sweep, or download directory) produced, and evenly spaced
+               frame samples of a produced video, composed the same way.
+               Pillow ships as the optional `review` extra (refused with the
+               exact install command when absent); frame extraction shells
+               out to ffmpeg/ffprobe, which must be on PATH
     traps      the recorded failure catalogue for this software
 
 ### State model
@@ -203,3 +207,36 @@ through the boundary with no new code paths:
 `workflow subgraphs PATH` reads the definitions before any conversion:
 name, id, inner node/link counts, exposed inputs/outputs, promoted widgets,
 which canvas nodes instantiate it, and whether it can be expanded here.
+
+### Review: judging the renders without opening every file
+
+The last item from the original "not implemented" list. The 116 archived
+driver scripts contain 27 hand-rolled PIL contact-sheet composers and 45 ffmpeg
+shells; v0.18 makes that loop a command pair, because a sweep of twelve
+variants that can only be judged by opening twelve files is a sweep nobody
+re-runs.
+
+- **`review contact`** — ONE thumbnail grid of the images a render produced.
+  Sources: a PROMPT_ID (default: the session's last prompt) whose image
+  outputs are fetched from the server — filtered to the image buckets itself,
+  because a video would be megabytes of dead weight in the scratch dir — or
+  `--from DIR` over files already downloaded. The sheet is named after where
+  it came from (`contact-<prompt_id>.png`, `contact-sheet.png`), `--cols` and
+  `--thumb` control the grid, unreadable files are reported per tile and
+  skipped (the windows rule again), and a directory of nothing is an ERROR,
+  never an empty sheet.
+- **`review frames VIDEO`** — evenly spaced (`--count`, default 8, mid-slice
+  timestamps) frame samples of a produced video, one seek-then-grab ffmpeg
+  invocation per frame so the container is not decoded N times, then composed
+  by the same composer `review contact` uses. A frame that fails to extract
+  is reported with its timestamp and the rest kept; ffprobe reading no
+  duration, or every frame failing, is a refusal with the reasons.
+- **Why Pillow is an extra, not a dependency**: the harness deliberately
+  ships only what every command needs (click, prompt-toolkit). Review is a
+  post-production nicety, so its composer lives behind
+  `pip install 'cli-anything-comfyui[review]'` — and the refusal MESSAGE
+  spells that out, so the failure mode is the install command, not an
+  ImportError. Frame sampling needs ffmpeg/ffprobe on PATH by the same rule.
+  Tests skip the composition cases when Pillow is absent and fake the
+  ffmpeg/ffprobe binaries at the subprocess seam, so the unit suite runs
+  green on a box with neither installed.

@@ -203,7 +203,7 @@ class TestCLISubprocess:
         assert "ComfyUI" in self._run(["--help"]).stdout
 
     def test_version(self):
-        assert "0.17.0" in self._run(["--version"]).stdout
+        assert "0.18.0" in self._run(["--version"]).stdout
 
     def test_server_status_json(self):
         d = json.loads(self._run(["--json", "server", "status"]).stdout)
@@ -811,3 +811,92 @@ class TestCLISubgraphSubprocess:
         with open(files[0]["path"], "rb") as fh:
             assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
         print(f"\n  subprocess subgraph render: {files[0]['path']} ({files[0]['bytes']:,} bytes)")
+
+    def test_review_contact_makes_a_sheet_of_a_real_render(self, tmp_path):
+        """The judging loop, whole: render two variants, then judge the lot with
+        ONE sheet built by the installed command — real PNG out."""
+        sess = str(tmp_path / "s.json")
+        graph = str(tmp_path / "g.json")
+        with open(graph, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "1": {
+                        "class_type": "EmptyImage",
+                        "inputs": {"width": 32, "height": 32, "batch_size": 1, "color": 0},
+                    },
+                    "2": {
+                        "class_type": "SaveImage",
+                        "inputs": {"images": ["1", 0], "filename_prefix": "cli_e2e_review"},
+                    },
+                },
+                fh,
+            )
+        self._run(["--json", "--session", sess, "workflow", "convert", graph])
+        dl = str(tmp_path / "out")
+        r = json.loads(
+            self._run(
+                [
+                    "--json",
+                    "--session",
+                    sess,
+                    "sweep",
+                    "--param",
+                    "1.color=0,255",
+                    "--download",
+                    dl,
+                ]
+            ).stdout
+        )
+        assert r["succeeded"] == 2 and r["download"]["downloaded"] == 2
+        sheet = str(tmp_path / "sheet.png")
+        d = json.loads(self._run(["--json", "review", "contact", "--from", dl, "-o", sheet]).stdout)
+        assert d["tiles"] == 2 and d["failed"] == [], d
+        assert d["width"] >= 64 and d["height"] >= 64
+        with open(sheet, "rb") as fh:
+            assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
+        from PIL import Image  # noqa: PLC0415 — optional extra, probed lazily
+
+        assert Image.open(sheet).size == (d["width"], d["height"])
+        print(f"\n  contact sheet: {d['out']} ({d['bytes']:,} bytes)")
+
+    def test_review_frames_samples_frames_of_a_real_video(self, tmp_path):
+        """Frame sampling against a REAL ffmpeg. The clip is generated in place
+        with the same ffmpeg that does the sampling, so neither a video node
+        pack nor a pre-made file is needed — only the server for the rest."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.fail("ffmpeg is not on PATH — install it to sample frames")
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            pytest.fail("ffprobe is not on PATH — comes with ffmpeg, but was not found")
+        clip = str(tmp_path / "clip.mp4")
+        gen = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:size=64x64:duration=1:rate=10",
+                "-frames:v",
+                "10",
+                "-y",
+                clip,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert gen.returncode == 0, f"clip generation failed: {gen.stderr[-500:]}"
+        out = str(tmp_path / "strip.png")
+        d = json.loads(
+            self._run(["--json", "review", "frames", clip, "--count", "4", "-o", out]).stdout
+        )
+        assert d["tiles"] == 4 and d["duration_s"] > 0.5, d
+        assert d["frame_failures"] == []
+        with open(out, "rb") as fh:
+            assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
+        from PIL import Image  # noqa: PLC0415 — optional extra, probed lazily
+
+        assert Image.open(out).size == (d["width"], d["height"])
+        print(f"\n  frame strip: {d['out']} ({d['bytes']:,} bytes from {d['duration_s']:.2f}s)")

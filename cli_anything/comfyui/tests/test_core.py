@@ -1150,7 +1150,7 @@ def _seed_session(path, graph):
 
 
 def test_the_cli_reports_its_version():
-    assert "0.17.0" in runner.invoke(cl.cli, ["--version"]).output
+    assert "0.18.0" in runner.invoke(cl.cli, ["--version"]).output
 
 
 def test_traps_list_and_one_in_full():
@@ -3789,3 +3789,346 @@ def test_sweep_on_a_bad_patch_fails_that_variant_and_exits_1(tmp_path, monkeypat
     d = json.loads(r.output)
     assert d["failed"] == 2 and "no node 99" in d["results"][0]["error"]
     assert fake.submitted == [], "nothing was queued"
+
+
+# ----------------------------------------------------------------------- review
+#
+# review/core: contact sheets from produced images, frame sampling from
+# produced video. The sheet tests need Pillow (an optional extra); the frame
+# tests fake the ffmpeg/ffprobe binaries so they need no ffmpeg on PATH.
+
+
+import types  # noqa: E402 - review section only
+
+pytest.importorskip("PIL", reason="review's optional dependency")
+
+from cli_anything.comfyui.core import review as review_core  # noqa: E402
+
+
+def _png(path, color=(200, 10, 10), size=(64, 64)):
+    from PIL import Image
+
+    Image.new("RGB", size, color).save(path)
+    return str(path)
+
+
+def test_is_image_and_is_video_are_extension_truth():
+    assert review_core.is_image("a.png") and review_core.is_image("B.JPG")
+    assert review_core.is_image("dir/sub/e.jpg") and not review_core.is_image("a.mp4")
+    assert not review_core.is_image("weird") and not review_core.is_image("a")
+    assert review_core.is_video("film.mp4") and not review_core.is_video("a.png")
+    # gifs ride in both buckets: sheets show their first frame, frames samples them
+    assert review_core.is_image("an.gif") and review_core.is_video("an.gif")
+
+
+def test_images_in_dir_sorts_and_ignores_everything_else(tmp_path):
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    (tmp_path / "b.png").write_bytes(b"x")
+    assert _png(tmp_path / "a.jpg")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    assert _png(sub / "c.png")
+    (tmp_path / "notes.txt").write_text("x")
+    (tmp_path / "film.mp4").write_bytes(b"x")
+    hits = review_core.images_in_dir(tmp_path)
+    assert [os.path.basename(p) for p in hits] == ["a.jpg", "b.png", "c.png"]
+    with pytest.raises(ComfyError, match="not a directory"):
+        review_core.images_in_dir(tmp_path / "nope")
+
+
+def test_make_sheet_composes_a_grid_and_reports_what_it_made(tmp_path):
+    paths = [
+        _png(tmp_path / "1.png", (255, 0, 0)),
+        _png(tmp_path / "2.png", (0, 255, 0)),
+        _png(tmp_path / "3.png", (0, 0, 255)),
+    ]
+    out = tmp_path / "sheet.png"
+    d = review_core.make_sheet(paths, str(out), cols=2, thumb=64)
+    assert d["tiles"] == 3 and d["rows"] == 2 and d["cols"] == 2
+    assert d["width"] == 2 * 64 + 3 * 6  # padding default
+    assert d["height"] == d["width"] and d["bytes"] > 0 and d["failed"] == []
+    from PIL import Image
+
+    im = Image.open(str(out))
+    assert im.size == (d["width"], d["height"])
+
+
+def test_make_sheet_skips_unreadable_files_but_not_when_nothing_reads(tmp_path):
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    good = _png(tmp_path / "good.png")
+    (tmp_path / "broken.png").write_bytes(b"not really a png")
+    d = review_core.make_sheet(
+        [good, str(tmp_path / "broken.png"), str(tmp_path / "gone.png")],
+        str(tmp_path / "s.png"),
+        thumb=32,
+    )
+    assert d["tiles"] == 1
+    assert {f["path"] for f in d["failed"]} == {
+        str(tmp_path / "broken.png"),
+        str(tmp_path / "gone.png"),
+    }
+    with pytest.raises(ComfyError, match="no readable image"):
+        review_core.make_sheet([str(tmp_path / "broken.png")], str(tmp_path / "s.png"))
+    with pytest.raises(ComfyError):
+        review_core.make_sheet([], str(tmp_path / "s.png"))
+
+
+def test_make_sheet_rejects_nonsense_argument_values(tmp_path):
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    p = _png(tmp_path / "a.png")
+    with pytest.raises(ComfyError, match="cols"):
+        review_core.make_sheet([p], str(tmp_path / "s.png"), cols=0)
+    with pytest.raises(ComfyError, match="thumb"):
+        review_core.make_sheet([p], str(tmp_path / "s.png"), thumb=4)
+
+
+def test_make_sheet_without_pillow_says_what_to_install(tmp_path, monkeypatch):
+    """Pillow ships as an optional extra; the refusal must name the fix, not
+    fall over with an ImportError."""
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    with pytest.raises(ComfyError, match=r"pip install 'cli-anything-comfyui\[review\]'"):
+        review_core.make_sheet([str(tmp_path / "a.png")], str(tmp_path / "s.png"))
+
+
+def test_fetch_images_downloads_only_the_image_bucket(tmp_path, monkeypatch):
+    """A prompt's history mixes buckets; the sheet is built from the images,
+    and the video would be dead weight in the scratch dir."""
+    fake = FakeClient()
+    files = [
+        {"filename": "a.png", "subfolder": "", "type": "output"},
+        {"filename": "film.mp4", "subfolder": "", "type": "output"},
+        {"filename": "clip.gif", "subfolder": "", "type": "temp"},
+    ]
+    d = review_core.fetch_images(fake, files, str(tmp_path / "scratch"))
+    assert [g["filename"] for g in d["files"]] == ["a.png", "clip.gif"]
+    assert d["downloaded"] == 2
+    assert "film.mp4" not in fake.wrote, "video never fetched for a sheet"
+
+
+def test_sample_frames_seeks_evenly_and_keeps_going_after_one_failure(tmp_path, monkeypatch):
+    """The windows rule, inside ffmpeg: frame 5 of 8 failing must not lose the
+    other seven."""
+    video = tmp_path / "film.mp4"
+    video.write_bytes(b"container")
+
+    def fake_run(cmd, capture_output=None, text=None):
+        bin_name = os.path.basename(cmd[0])
+        if bin_name == "ffprobe":
+            return types.SimpleNamespace(stdout="1.0\n", stderr="")
+        target = cmd[-1]
+        index = int(os.path.basename(target).split("-")[-1].split(".")[0])
+        if index == 5:
+            return types.SimpleNamespace(returncode=1, stderr="decode error here")
+        with open(target, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(review_core, "subprocess", types.SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        review_core, "shutil", types.SimpleNamespace(which=lambda b: f"/usr/bin/{b}")
+    )
+    d = review_core.sample_frames(str(video), count=8)
+    assert d["video"] == str(video) and d["duration_s"] == 1.0 and d["count"] == 8
+    assert len(d["frames"]) == 7
+    assert [os.path.basename(f) for f in d["frames"]][:3] == [
+        "frame-0000.png",
+        "frame-0001.png",
+        "frame-0002.png",
+    ]
+    assert d["failed"] == [{"at_s": 0.6875, "error": "decode error here"}]
+
+
+def test_sample_frames_names_its_needs_when_ffmpeg_is_absent(tmp_path, monkeypatch):
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    video = tmp_path / "film.mp4"
+    video.write_bytes(b"x")
+    monkeypatch.setattr(review_core, "shutil", types.SimpleNamespace(which=lambda b: None))
+    with pytest.raises(ComfyError, match=r"ffmpeg and needs .* on PATH"):
+        review_core.sample_frames(str(video))
+
+
+def test_sample_frames_rejects_bad_counts_and_missing_files(tmp_path):
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    with pytest.raises(ComfyError, match="count must be at least 1"):
+        review_core.sample_frames("anything.mp4", count=0)
+    with pytest.raises(ComfyError, match="no such file"):
+        review_core.sample_frames(str(tmp_path / "gone.mp4"))
+
+
+def test_sample_frames_reports_an_unprobeable_file(tmp_path, monkeypatch):
+    """A file in the video bucket that ffprobe cannot read a duration from is
+    refused with the probe's stderr, not a bare ValueError."""
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    video = tmp_path / "junk.mp4"
+    video.write_bytes(b"this is a text file with a video extension")
+
+    def fake_run(cmd, capture_output=None, text=None):
+        return types.SimpleNamespace(stdout="not-a-number\n", stderr="Invalid data\n")
+
+    monkeypatch.setattr(review_core, "subprocess", types.SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        review_core, "shutil", types.SimpleNamespace(which=lambda b: f"/usr/bin/{b}")
+    )
+    with pytest.raises(ComfyError, match=r"duration from .*Invalid data"):
+        review_core.sample_frames(str(video))
+
+
+class ReviewServer:
+    """A ComfyUI whose history entry references REAL pngs on disk, so the
+    finished sheet is a thing Pillow can open."""
+
+    def __init__(self, files):
+        self.files = files
+        self.downloaded = []
+
+    def history(self, pid=None, max_items=None):
+        return (
+            {
+                "pid-review": {
+                    "outputs": {
+                        "9": {
+                            "images": [
+                                {"filename": "r1.png", "subfolder": "", "type": "output"},
+                                {"filename": "r2.png", "subfolder": "", "type": "output"},
+                                {"filename": "film.mp4", "subfolder": "", "type": "output"},
+                            ]
+                        }
+                    }
+                }
+            }
+            if pid == "pid-review"
+            else {}
+        )
+
+    def download(self, filename, dest, subfolder="", kind="output"):
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        with open(dest, "wb") as fh:
+            fh.write(self.files[filename])
+        self.downloaded.append(filename)
+        return {"path": dest, "bytes": len(self.files[filename])}
+
+
+def test_review_contact_from_a_prompt_fetches_images_and_names_the_sheet(tmp_path, monkeypatch):
+    """The sheet from a history entry: image buckets fetched, the video bucket
+    untouched, and the default name carried over the prompt id."""
+    files = {}
+    for name, color in [("r1.png", (255, 0, 0)), ("r2.png", (0, 0, 255))]:
+        p = tmp_path / name
+        _png(p, color)
+        files[name] = p.read_bytes()
+    fake = ReviewServer(files)
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        d = json.loads(runner.invoke(cl.cli, ["--json", "review", "contact", "pid-review"]).output)
+    finally:
+        os.chdir(cwd)
+    assert d["origin"] == "pid-review" and d["image_count"] == 2 and d["tiles"] == 2
+    assert d["downloaded"] == 2
+    assert fake.downloaded == ["r1.png", "r2.png"], "the video bucket is never fetched"
+    assert d["out"].endswith("contact-pid-review.png")
+    from PIL import Image
+
+    assert Image.open(d["out"]).size == (d["width"], d["height"])
+
+
+def test_review_contact_from_a_local_directory(tmp_path):
+    _png(tmp_path / "a.png", (255, 0, 0))
+    _png(tmp_path / "b.png", (0, 255, 0))
+    (tmp_path / "ignored.txt").write_text("x")
+    out = tmp_path / "my.png"
+    d = json.loads(
+        runner.invoke(
+            cl.cli,
+            ["--json", "review", "contact", "--from", str(tmp_path), "-o", str(out)],
+        ).output
+    )
+    assert d["origin"] == str(tmp_path) and d["image_count"] == 2 and d["tiles"] == 2
+    assert d["out"] == str(out) and out.exists()
+
+
+def test_review_contact_failure_paths_exit_1(tmp_path, monkeypatch):
+
+    fake = ReviewServer({})
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    r = runner.invoke(cl.cli, ["review", "contact", "pid-unknown"])
+    assert r.exit_code == 1 and "no history for prompt pid-unknown" in r.output
+    r = runner.invoke(cl.cli, ["review", "contact"])
+    assert r.exit_code == 1 and "give a prompt id" in r.output
+    r = runner.invoke(cl.cli, ["review", "contact", "--from", str(tmp_path)])
+    assert r.exit_code == 1 and "no readable image" in r.output, (
+        "a directory of nothing must not print an empty sheet"
+    )
+
+
+def test_review_frames_composes_sampled_frames(tmp_path, monkeypatch):
+    """CLI path: ffmpeg faked at the same seam as the core test, real Pillow
+    composition on top."""
+    video = tmp_path / "film.mp4"
+    video.write_bytes(b"container")
+
+    def fake_run(cmd, capture_output=None, text=None):
+        if os.path.basename(cmd[0]) == "ffprobe":
+            return types.SimpleNamespace(stdout="2.0\n", stderr="")
+        _png(cmd[-1], size=(32, 32))
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(review_core, "subprocess", types.SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        review_core, "shutil", types.SimpleNamespace(which=lambda b: f"/usr/bin/{b}")
+    )
+    out = tmp_path / "strip.png"
+    d = json.loads(
+        runner.invoke(
+            cl.cli,
+            ["--json", "review", "frames", str(video), "--count", "4", "-o", str(out)],
+        ).output
+    )
+    assert d["tiles"] == 4 and d["duration_s"] == 2.0 and d["out"] == str(out)
+    assert d["frame_failures"] == [] and out.exists()
+    # the default name is derived from the video's
+    d2 = json.loads(
+        runner.invoke(cl.cli, ["--json", "review", "frames", str(video), "--count", "2"]).output
+    )
+    assert d2["out"].endswith("frames-film.png")
+
+
+def test_review_frames_exits_1_before_wasting_a_queue_slot(tmp_path, monkeypatch):
+
+    r = runner.invoke(cl.cli, ["--json", "review", "frames", str(tmp_path / "gone.mp4")])
+    assert r.exit_code == 1 and "no such file" in r.output
+    monkeypatch.setattr(review_core, "shutil", types.SimpleNamespace(which=lambda b: None))
+    video = tmp_path / "film.mp4"
+    video.write_bytes(b"x")
+    r = runner.invoke(cl.cli, ["--json", "review", "frames", str(video)])
+    assert r.exit_code == 1 and "ffmpeg" in r.output
+
+
+def test_sample_frames_all_frames_failing_is_an_error(tmp_path, monkeypatch):
+    """If ffmpeg cannot read a single frame from the container, that is a
+    refusal with the reasons, not an empty frame list."""
+    from cli_anything.comfyui.utils.comfyui_backend import ComfyError
+
+    video = tmp_path / "film.mp4"
+    video.write_bytes(b"container")
+
+    def fake_run(cmd, capture_output=None, text=None):
+        if os.path.basename(cmd[0]) == "ffprobe":
+            return types.SimpleNamespace(stdout="1.0\n", stderr="")
+        return types.SimpleNamespace(returncode=1, stderr="cannot decode\n")
+
+    monkeypatch.setattr(review_core, "subprocess", types.SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        review_core, "shutil", types.SimpleNamespace(which=lambda b: f"/usr/bin/{b}")
+    )
+    with pytest.raises(ComfyError, match="extracted no frames from .*cannot decode"):
+        review_core.sample_frames(str(video))
