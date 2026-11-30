@@ -48,6 +48,9 @@ cli-anything-comfyui history show canvas-pid                   # why a render fa
 cli-anything-comfyui history clear --id canvas-pid             # prune one finished prompt
 cli-anything-comfyui assets upload mask.png --kind temp --no-overwrite
 cli-anything-comfyui windows w1.json w2.json    # a windowed render: VRAM freed between
+cli-anything-comfyui review contact ./out       # ONE thumbnail grid of everything ./out made
+cli-anything-comfyui review contact canvas-pid  # ...or straight off a history entry
+cli-anything-comfyui review frames ./out/film.mp4  # 8 evenly spaced frames as one strip
 cli-anything-comfyui userdata list user/default/workflows      # the server's saved-workflow tree
 cli-anything-comfyui userdata put user/default/workflows/r.json r.json  # push a graph into it
 cli-anything-comfyui userdata move user/default/workflows/r.json user/default/workflows/r2.json
@@ -129,9 +132,20 @@ E2E tests drive a real ComfyUI and **fail** rather than skip when one is absent.
 Two of them render an image and check the PNG magic bytes on the downloaded
 file. See `tests/TEST.md`.
 
+**Judging what came back.** `review contact` composes the images a render (or a
+`sweep`, or a directory of downloads) produced into ONE thumbnail grid, and
+`review frames` samples evenly spaced frames out of a produced video — the loop
+27 hand-rolled PIL composers and 45 ffmpeg shells in the archive each did their
+own way. It reads history entries the same place `history outputs` does, filters
+to the image bucket itself, and verifies every tile landed. The sheet needs
+Pillow, which ships as an optional extra
+(`pip install 'cli-anything-comfyui[review]'`) — refusing with that exact
+command instead of an ImportError when it is absent; frame sampling additionally
+shells out to `ffmpeg`/`ffprobe`, which must be on PATH, and refuses by name
+when they are not.
+
 ## Not built yet
 
-- **`review`** — contact sheets and frame sampling of produced video.
 - **Userdata copy is client-side.** `userdata move` wraps the server's
   `POST /userdata/{path}/move/{to}`; `userdata copy` composes a GET and a PUT
   because the API has no copy route.

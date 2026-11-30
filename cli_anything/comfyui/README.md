@@ -52,6 +52,9 @@ cli-anything-comfyui history show canvas-pid --graph ran.json  # the exact graph
 cli-anything-comfyui history clear --id canvas-pid             # prune one finished prompt
 cli-anything-comfyui assets upload f.png --kind temp --no-overwrite
 cli-anything-comfyui windows w1.json w2.json    # a windowed render: VRAM freed between
+cli-anything-comfyui review contact ./out       # ONE thumbnail grid of everything ./out made
+cli-anything-comfyui review contact canvas-pid  # ...or straight off a history entry
+cli-anything-comfyui review frames ./out/film.mp4  # 8 evenly spaced frames as one strip
 cli-anything-comfyui traps                      # the recorded ways this goes wrong
 ```
 
@@ -89,6 +92,16 @@ NODE.INPUT=v1,v2` zipped, `--cross` for the product, `--plan variants.json`
 for arbitrary combinations), VRAM is freed between variants, a failed variant
 does not abort the rest, and a patch naming an unknown node costs no queue slot.
 
+**Judging what came back.** `review contact` composes the images a render (or a
+`sweep`, or a directory of downloads) produced into ONE thumbnail grid; `review
+frames` samples evenly spaced frames out of a produced video and strips them the
+same way. A sheet is built from a history entry (image buckets fetched, videos
+left alone) or a `--from DIR` of already-downloaded files; every unreadable tile
+is reported, and a sheet of nothing never prints. The composer needs Pillow —
+shipped as the optional `review` extra and refused with the exact install
+command when absent; frame sampling additionally shells out to
+`ffmpeg`/`ffprobe` and refuses by name when they are not on PATH.
+
 **Keeping the patch loop honest.** `workflow set` patches the session graph;
 `workflow diff` answers "what did I change since the render that worked",
 `workflow unset` removes an override instead of guessing a replacement value,
@@ -120,6 +133,5 @@ file. See `tests/TEST.md`.
 
 ## Not built yet
 
-- **`review`** — contact sheets and frame sampling of produced video.
 - Windowed rendering (`windows`) is a CLI command, unit-tested against a fake
   client, but has no E2E test yet.

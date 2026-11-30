@@ -26,12 +26,20 @@ Desktop app, or `python main.py --listen 0.0.0.0 --port 8188`) or set
   `export`, `diff`
 - `run` — queue the loaded graph, wait, report outputs; `--extra-data 'JSON'`
   rides along with the prompt (e.g. a filename the server embeds in PNG metadata)
+- `sweep` — ONE graph, N renders: `--param NODE.INPUT=v1,v2` (zipped), `--cross`
+  (cartesian), `--plan variants.json`; a failed variant does not abort the rest
+- `windows FILE1 FILE2 …` — several graphs in sequence, VRAM freed between
+- `review` — `contact [prompt_id] [--from DIR]` (one thumbnail grid of the
+  images a render produced; needs the `review` Pillow extra) and
+  `frames VIDEO [--count N]` (evenly spaced frame samples; needs ffmpeg on PATH)
 - `queue` — `list`, `wait <prompt_id> [--download DIR]`, `cancel <prompt_id>`, `clear`
 - `history` — `list`, `show [prompt_id] [--graph PATH]`, `outputs [prompt_id]`,
   `clear [--id PROMPT_ID]` (`show` reports a failure's execution_error rows
   and can write the graph that ran; it exits 1 on an error entry)
 - `assets` — `upload <file> [--kind input|temp|output] [--no-overwrite]`,
   `mask <file> <original_ref>`, `download <filename> <dest>`
+- `userdata` — `list`, `get`, `put`, `move`, `copy`, `delete` the server's
+  saved-workflow tree (`user/default/workflows/*.json` in the default install)
 - `models` — model folders and their contents
 - `traps` — recorded failure modes for this software
 - `status` — session + server state
@@ -99,6 +107,7 @@ each. Read it before debugging from first principles.
 
 ## Not implemented
 
-Subgraph expansion (named and refused, never converted wrongly), `review`
-(contact sheets from produced video), and a CLI surface for windowed rendering.
-No preview bundle support.
+`review` needs the optional `review` Pillow extra
+(`pip install 'cli-anything-comfyui[review]'`), and `review frames` needs
+ffmpeg/ffprobe on PATH — both refuse with the exact thing to install. No
+preview bundle support.
