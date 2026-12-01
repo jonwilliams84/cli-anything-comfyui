@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [0.18.1] — 2026-12-01
+
+Patch release: no functional changes to the CLI.
+
+- **fix (tests):** `--version` assertions in `test_core.py` and
+  `test_full_e2e.py` pinned the literal string `0.18.0`, so every release
+  bump broke CI ("Security Scan / Tests + Coverage"). They now assert the
+  CLI's `--version` output against the package's own `__version__`
+  (`cli_anything.comfyui.__version__`), which is the behaviour that matters:
+  the reported version must match the installed package version. Future
+  bumps no longer require editing tests.
+
 ## [0.18.0] — 2026-11-30
 
 **`review`** — the last remaining item from the original "Not implemented"

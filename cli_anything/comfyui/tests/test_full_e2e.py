@@ -19,6 +19,7 @@ import sys
 
 import pytest
 
+from cli_anything.comfyui import __version__ as CLI_VERSION
 from cli_anything.comfyui.core import run as run_core
 from cli_anything.comfyui.core import workflow as wf
 from cli_anything.comfyui.utils.comfyui_backend import ComfyUI, outputs_of
@@ -203,7 +204,7 @@ class TestCLISubprocess:
         assert "ComfyUI" in self._run(["--help"]).stdout
 
     def test_version(self):
-        assert "0.18.0" in self._run(["--version"]).stdout
+        assert CLI_VERSION in self._run(["--version"]).stdout
 
     def test_server_status_json(self):
         d = json.loads(self._run(["--json", "server", "status"]).stdout)

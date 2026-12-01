@@ -21,6 +21,7 @@ from click.testing import CliRunner
 
 import click
 
+from cli_anything.comfyui import __version__ as CLI_VERSION
 from cli_anything.comfyui import comfyui_cli as cl
 from cli_anything.comfyui.core import run as run_core
 from cli_anything.comfyui.core import session as sess
@@ -1150,7 +1151,7 @@ def _seed_session(path, graph):
 
 
 def test_the_cli_reports_its_version():
-    assert "0.18.0" in runner.invoke(cl.cli, ["--version"]).output
+    assert CLI_VERSION in runner.invoke(cl.cli, ["--version"]).output
 
 
 def test_traps_list_and_one_in_full():
