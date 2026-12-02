@@ -26,7 +26,7 @@ from cli_anything.comfyui.utils.comfyui_backend import (
     outputs_of,
 )
 
-__version__ = "0.18.1"
+__version__ = "0.18.2"
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 

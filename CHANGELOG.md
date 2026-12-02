@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## [0.18.2] — 2026-12-02
+
+Patch release: no functional changes to the CLI. Fixes the red
+"Security Scan / Tests + Coverage" job.
+
+- **fix (tests):** a module-level `pytest.importorskip("PIL")` in `test_core.py`
+  skipped the ENTIRE suite — all 261 unit tests — whenever Pillow (a declared
+  optional extra, `cli-anything-comfyui[review]`) was not installed. CI installs
+  only the base package, so the whole module collected as one skip and pytest
+  exited 5 ("no tests collected"), failing the job. The skip is now scoped to
+  the tests that genuinely consume Pillow (composing and opening real PNGs);
+  the ffmpeg-sampled frame tests, refusals and pure helpers run with or without
+  the extra, as the section comment always intended. 254 tests now execute on
+  CI instead of 0.
+- The `review contact` empty-directory failure-path test asserts the behaviour
+  the environment produces: with Pillow present the refusal is
+  "no readable image"; without it, the Pillow install message — exit 1 either
+  way, the empty directory never produces an empty sheet.
+
 ## [0.18.1] — 2026-12-01
 
 Patch release: no functional changes to the CLI.

@@ -3801,9 +3801,27 @@ def test_sweep_on_a_bad_patch_fails_that_variant_and_exits_1(tmp_path, monkeypat
 
 import types  # noqa: E402 - review section only
 
-pytest.importorskip("PIL", reason="review's optional dependency")
-
 from cli_anything.comfyui.core import review as review_core  # noqa: E402
+
+
+def _pillow_available() -> bool:
+    try:
+        import PIL  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+#: Only the contact-sheet tests genuinely consume Pillow (composing real PNGs
+#: and opening the result). Everything else here fakes ffmpeg/ffprobe or tests
+#: pure helpers, and must run with or without the optional extra. A module-level
+#: importorskip here once collapsed the whole suite to 0 collected, which pytest
+#: reports as exit 5 — a red CI job where nothing ran at all.
+needs_pillow = pytest.mark.skipif(
+    not _pillow_available(),
+    reason="needs Pillow (optional extra: pip install 'cli-anything-comfyui[review]')",
+)
 
 
 def _png(path, color=(200, 10, 10), size=(64, 64)):
@@ -3822,6 +3840,7 @@ def test_is_image_and_is_video_are_extension_truth():
     assert review_core.is_image("an.gif") and review_core.is_video("an.gif")
 
 
+@needs_pillow
 def test_images_in_dir_sorts_and_ignores_everything_else(tmp_path):
     from cli_anything.comfyui.utils.comfyui_backend import ComfyError
 
@@ -3838,6 +3857,7 @@ def test_images_in_dir_sorts_and_ignores_everything_else(tmp_path):
         review_core.images_in_dir(tmp_path / "nope")
 
 
+@needs_pillow
 def test_make_sheet_composes_a_grid_and_reports_what_it_made(tmp_path):
     paths = [
         _png(tmp_path / "1.png", (255, 0, 0)),
@@ -3855,6 +3875,7 @@ def test_make_sheet_composes_a_grid_and_reports_what_it_made(tmp_path):
     assert im.size == (d["width"], d["height"])
 
 
+@needs_pillow
 def test_make_sheet_skips_unreadable_files_but_not_when_nothing_reads(tmp_path):
     from cli_anything.comfyui.utils.comfyui_backend import ComfyError
 
@@ -3876,6 +3897,7 @@ def test_make_sheet_skips_unreadable_files_but_not_when_nothing_reads(tmp_path):
         review_core.make_sheet([], str(tmp_path / "s.png"))
 
 
+@needs_pillow
 def test_make_sheet_rejects_nonsense_argument_values(tmp_path):
     from cli_anything.comfyui.utils.comfyui_backend import ComfyError
 
@@ -4017,6 +4039,7 @@ class ReviewServer:
         return {"path": dest, "bytes": len(self.files[filename])}
 
 
+@needs_pillow
 def test_review_contact_from_a_prompt_fetches_images_and_names_the_sheet(tmp_path, monkeypatch):
     """The sheet from a history entry: image buckets fetched, the video bucket
     untouched, and the default name carried over the prompt id."""
@@ -4042,6 +4065,7 @@ def test_review_contact_from_a_prompt_fetches_images_and_names_the_sheet(tmp_pat
     assert Image.open(d["out"]).size == (d["width"], d["height"])
 
 
+@needs_pillow
 def test_review_contact_from_a_local_directory(tmp_path):
     _png(tmp_path / "a.png", (255, 0, 0))
     _png(tmp_path / "b.png", (0, 255, 0))
@@ -4066,11 +4090,18 @@ def test_review_contact_failure_paths_exit_1(tmp_path, monkeypatch):
     r = runner.invoke(cl.cli, ["review", "contact"])
     assert r.exit_code == 1 and "give a prompt id" in r.output
     r = runner.invoke(cl.cli, ["review", "contact", "--from", str(tmp_path)])
-    assert r.exit_code == 1 and "no readable image" in r.output, (
-        "a directory of nothing must not print an empty sheet"
-    )
+    if _pillow_available():
+        assert r.exit_code == 1 and "no readable image" in r.output, (
+            "a directory of nothing must not print an empty sheet"
+        )
+    else:
+        # Without the optional extra the Pillow refusal precedes the
+        # empty-directory check; the invocation must still fail loudly,
+        # naming the fix.
+        assert r.exit_code == 1 and "review needs Pillow" in r.output
 
 
+@needs_pillow
 def test_review_frames_composes_sampled_frames(tmp_path, monkeypatch):
     """CLI path: ffmpeg faked at the same seam as the core test, real Pillow
     composition on top."""
