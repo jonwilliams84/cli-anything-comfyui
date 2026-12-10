@@ -1024,3 +1024,104 @@ def find_nodes(api, class_type=None, title=None):
             }
         )
     return sorted(hits, key=lambda h: int(h["node"]) if h["node"].isdigit() else 0)
+
+
+# ------------------------------------------------------------- topology: wiring
+
+
+def edge_map(api):
+    """node_id -> the wired inputs that come from OTHER nodes in this graph.
+
+    `{"3": [("model", "6", 0), ("seed", 7, 0)], ...}` — the skeleton of the DAG.
+    Only values shaped like an API link (`[node_id, slot]`, node existing in
+    THIS graph) count; everything else is a widget value. That is the same
+    convention `model_refs` uses, and it is honest about its edge: a two-item
+    widget list whose first item collides with a node id would be misread, but
+    no real node schema stores such a value.
+    """
+    wires = {}
+    for nid, entry in (api or {}).items():
+        for name, val in (entry.get("inputs") or {}).items():
+            if isinstance(val, list) and len(val) == 2 and str(val[0]) in api:
+                wires.setdefault(str(nid), []).append((name, str(val[0]), int(val[1])))
+    # Declaration order beats sorted order for display, so the sort key keeps
+    # the input's position in its node's inputs mapping where possible.
+    return {nid: list(w) for nid, w in wires.items()}
+
+
+def topo_layers(api):
+    """The graph as dependency layers: layer 0 has no wires, layer N+N+1 the rest.
+
+    Execution IS this order — the server's own executor walks nodes in an
+    equivalent order, and the layering is what tells an agent which node ids it
+    can touch (`workflow set …`) without disturbing a feed. Kahn's algorithm on
+    the graph's own edges; a dependency cycle raises with EVERY node that is
+    stuck in one, because naming only the first is how you end up chasing
+    three. A node id that a wire points at but that is not in the graph is
+    ignored (a dangling edge is `validate`'s business, not this layering's).
+
+    Returns a list of layers, each a node-id list sorted the stable way.
+    """
+    api = api or {}
+    deps = {nid: set() for nid in api}
+    for nid, wires in edge_map(api).items():
+        for _name, src, _slot in wires:
+            deps[nid].add(src)
+    placed: set = set()
+    layers = []
+    remaining = set(api)
+    while remaining:
+        layer_ids = sorted((nid for nid in remaining if deps[nid] <= placed), key=_node_sort_key)
+        if not layer_ids:
+            stuck = ", ".join(sorted(remaining, key=_node_sort_key))
+            raise WorkflowError(
+                f"dependency cycle: nodes {stuck} never get every input — "
+                f"the graph cannot be layered or executed"
+            )
+        layers.append(layer_ids)
+        placed |= set(layer_ids)
+        remaining -= set(layer_ids)
+    return layers
+
+
+def dead_nodes(api, object_info):
+    """Nodes that cannot influence any output node, with the influenceable rest.
+
+    A canvas collects these: the KSampler the final edit made redundant, the
+    SaveImage that was muted but kept, the preview chain that fed a film which
+    now goes straight to disk. The server executes every one of them anyway —
+    which is the point: `run` on a graph with dead nodes burns the exact VRAM
+    the live render needed. Reachability walks BACK from the output nodes over
+    the graph's own wires, so anything off that cone is dead.
+
+    Returns `{"output_nodes": [...], "orphans": [...], "live": [...]}` in the
+    same {"node", "class_type"} dict shape `outputs()` uses.
+    """
+    roots = {o["node"] for o in outputs(api, object_info)}
+    deps = {
+        nid: {
+            str(v[0])
+            for v in (entry.get("inputs") or {}).values()
+            if isinstance(v, list) and len(v) == 2 and str(v[0]) in api
+        }
+        for nid, entry in (api or {}).items()
+    }
+    reach = set(roots)
+    stack = [r for r in roots if r in deps]
+    while stack:
+        for src in deps.get(stack.pop(), ()):
+            if src not in reach:
+                reach.add(src)
+                stack.append(src)
+
+    def _rows(ids):
+        return [
+            {"node": nid, "class_type": api[nid].get("class_type")}
+            for nid in sorted(ids, key=_node_sort_key)
+        ]
+
+    return {
+        "output_nodes": _rows(roots & set(api)),
+        "orphans": _rows(set(api) - reach),
+        "live": _rows(reach),
+    }

@@ -26,7 +26,7 @@ from cli_anything.comfyui.utils.comfyui_backend import (
     outputs_of,
 )
 
-__version__ = "0.18.2"
+__version__ = "0.19.0"
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
@@ -795,6 +795,138 @@ def workflow_subgraphs(ctx, path, json_):
         lines.append(
             "    expandable: yes" if s["expandable"] else f"    expandable: NO — {s['why_not']}"
         )
+    emit(ctx, payload, lines)
+
+
+@workflow.command("graph")
+@click.option(
+    "--path", "path", default=None, type=click.Path(), help="Inspect a file instead of the session."
+)
+@json_option
+@click.pass_context
+def workflow_graph(ctx, path, json_):
+    """The wiring, as dependency layers: what feeds what, in execution order.
+
+    `workflow find` names nodes and `workflow set` patches them, but nothing
+    said how the nodes CONNECT. This renders the graph back: layer 0 is the
+    sources (no wires in), each next layer consumes the layers above it —
+    which is the order the server executes in — and every node is annotated
+    with its wires (`model:6.0` means input `model` from node 6, slot 0),
+    whether it is an OUTPUT node, and whether it is DEAD (feeds no output —
+    `workflow orphans` explains). A cycle is an error: the server would refuse
+    this graph, and now you know before queueing it.
+    """
+    _merge_json(ctx, json_)
+    api = _graph(ctx, path)
+    try:
+        oi = _object_info(ctx)
+        outs = wf.outputs(api, oi)
+        layers = wf.topo_layers(api)
+        dead = wf.dead_nodes(api, oi)
+    except (wf.WorkflowError, ComfyError) as exc:
+        die(str(exc))
+    out_ids = {o["node"] for o in outs}
+    orphan_ids = {o["node"] for o in dead["orphans"]}
+    wires = wf.edge_map(api)
+    layer_rows = []
+    for i, ids in enumerate(layers):
+        rows = []
+        for nid in ids:
+            entry = api[nid]
+            wired = [f"{name}:{src}.{slot}" for name, src, slot in wires.get(nid, ())]
+            rows.append(
+                {
+                    "node": nid,
+                    "class_type": entry.get("class_type"),
+                    "wires": wired,
+                    "output": nid in out_ids,
+                    "dead": nid in orphan_ids,
+                }
+            )
+        layer_rows.append({"index": i, "nodes": rows})
+    edges = [
+        {"from": src, "slot": slot, "to": nid, "input": name}
+        for nid in sorted(api, key=wf._node_sort_key)
+        for name, src, slot in wires.get(nid, ())
+    ]
+    payload = {
+        "nodes": len(api),
+        "layer_count": len(layer_rows),
+        "layers": layer_rows,
+        "edges": edges,
+        "output_count": len(outs),
+        "output_nodes": dead["output_nodes"],
+        "orphan_count": len(dead["orphans"]),
+        "orphans": dead["orphans"],
+    }
+    lines = [
+        f"{len(api)} nodes in {len(layer_rows)} layer(s), "
+        f"{len(outs)} output node(s), {len(dead['orphans'])} dead node(s)"
+    ]
+    if not outs:
+        lines.append("  WARNING: no output node — this graph will run and write nothing")
+    for row in layer_rows:
+        lines.append(f"  layer {row['index']}")
+        for n in row["nodes"]:
+            marks = ""
+            if n["output"]:
+                marks += "  [OUTPUT]"
+            if n["dead"]:
+                marks += "  [DEAD — feeds no output]"
+            if n["wires"]:
+                lines.append(
+                    f"    {n['node']:>8s}  {n['class_type']}  ← {' '.join(n['wires'])}{marks}"
+                )
+            else:
+                lines.append(f"    {n['node']:>8s}  {n['class_type']}{marks}")
+    emit(ctx, payload, lines)
+
+
+@workflow.command("orphans")
+@click.option(
+    "--path", "path", default=None, type=click.Path(), help="Inspect a file instead of the session."
+)
+@json_option
+@click.pass_context
+def workflow_orphans(ctx, path, json_):
+    """Nodes that feed no output node — dead branches the server will still run.
+
+    The fourth pre-flight check, next to `deps` (node TYPES), `validate` (graph
+    SHAPE) and `models` (model FILES): this one is the graph's WEIGHT. A dead
+    branch — the preview chain a final edit made redundant, the SaveImage muted
+    in the canvas that convert still kept — executes anyway, and on a 24 GB card
+    that is VRAM the live render then loses to a CUDA OOM. Reachability is
+    walked back from the output nodes over the graph's own wires, so a node
+    listed here provably cannot change any file `run` will download. It exits 0
+    even with orphans — they are a finding, not a failure — but never lets a
+    graph with no output node pose as fully live.
+    """
+    _merge_json(ctx, json_)
+    api = _graph(ctx, path)
+    try:
+        dead = wf.dead_nodes(api, _object_info(ctx))
+    except (wf.WorkflowError, ComfyError) as exc:
+        die(str(exc))
+    orphans = dead["orphans"]
+    payload = {
+        "nodes": len(api),
+        "output_count": len(dead["output_nodes"]),
+        "output_nodes": dead["output_nodes"],
+        "orphan_count": len(orphans),
+        "orphans": orphans,
+        "live": dead["live"],
+    }
+    lines = [
+        f"{len(api)} nodes, {len(dead['output_nodes'])} output node(s), "
+        f"{len(orphans)} feeding no output"
+    ]
+    if not dead["output_nodes"]:
+        lines.append("  WARNING: no output node — every node is unreachable from nothing")
+        lines.append(
+            "  add a SaveImage/VDSave/etc., then re-run: the analysis is meaningless without one"
+        )
+    for o in orphans:
+        lines.append(f"  dead: node {o['node']} ({o['class_type']})")
     emit(ctx, payload, lines)
 
 

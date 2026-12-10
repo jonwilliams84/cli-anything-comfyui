@@ -12,8 +12,8 @@ RTX 3090, reachable from WSL at `127.0.0.1:8188`, 1805 node types installed.
 
 ## Inventory plan
 
-- `test_core.py` — 261 unit tests, synthetic graphs and a fake client, no server
-- `test_full_e2e.py` — ~41 tests against the real server, including subprocess
+- `test_core.py` — 278 unit tests, synthetic graphs and a fake client, no server
+- `test_full_e2e.py` — 45 tests against the real server, including subprocess
 
 ## Unit test plan (`test_core.py`)
 
@@ -641,3 +641,47 @@ A sweep of twelve variants could only be judged by opening twelve files.
   sampling of a real ffmpeg-generated clip through the installed command.
   Both fail, per policy, when the server (or ffmpeg) is missing.
 - Version pins updated 0.17.0 → 0.18.0 in both test files.
+
+## 2026-12-10 — v0.19.0: `workflow graph` + `workflow orphans` (topology)
+
+**Gap:** through v0.18 the harness could FIND nodes (`workflow find`), PATCH
+them (`workflow set`), and name the ones that write files (`workflow
+outputs`) — but nothing said how the nodes CONNECT. The wires hide inside
+input values (`[8, 0]` = "from node 8, slot 0") of the API graph, readable
+only by hand. And there was a second, invisible shape: the dead branches.
+`outputs()` names the nodes that write files; nothing names the nodes NO
+output node depends on, which the server executes anyway and which burn the
+VRAM the live render then loses to a CUDA OOM.
+
+- **`workflow graph [--path FILE]`** — the DAG as Kahn layers (layer 0 =
+  sources, each next layer consumes only the layers above it, which is the
+  server's own execution order), every node annotated with its incoming
+  wires (`model:6.0`), its `[OUTPUT]` state, and its `[DEAD]` state. `--json`
+  carries the layers, a flat edge list, and the orphan report. A cyclic graph
+  is an ERROR naming EVERY node that ends up unlayerable — including nodes a
+  member of the cycle feeds — because all of them can never execute.
+- **`workflow orphans [--path FILE]`** — reachability walked BACK from the
+  output nodes over the graph's own wires; everything off that cone is
+  reported as dead. Exits 0 with orphans (a finding, not a failure) so it
+  composes with `run`; a graph with no output node gets the standard warning
+  plus "the analysis says nothing useful" instead of pretending to be clean.
+- New core functions in `core/workflow.py`: `edge_map` (only REAL wires —
+  a `[node-id, slot]` list whose node exists in the graph; a widget value
+  like a sampler's `["euler", "dpmpp_2m"]` is not a wire, and a link to a
+  node not in the graph is not an edge of it), `topo_layers` (layering with
+  cycle refusal), `dead_nodes` (output-cone reachability; returns the same
+  `{"node", "class_type"}` rows shape `outputs()` uses).
+- 17 new unit tests in `test_core.py` (278 total, all passing): the wire/
+  widget distinction, integer node ids in links, source-before-consumer
+  ordering, independent sources sharing layer 0, numeric (not lexical) id
+  sort, the empty graph, every-member-of-a-cycle (and what it feeds) named,
+  self-loop flagged, the dead branch of the canonical chain, the trim graph
+  clean, no-output-means-all-dead, and the CLI paths — human layer/wire/
+  OUTPUT/DEAD marks, the JSON shape (layers, edges, orphans), a cyclic
+  session graph exiting 1, `--path` on a file, the no-graph-loaded error
+  naming `workflow convert`, orphans human + JSON, and the no-output warning.
+- 4 new E2E tests in `test_full_e2e.py` (not part of the CI gate, real
+  server as always): `workflow graph` layering a live graph (JSON + human),
+  a dead branch found in a live graph, a cycle refused through the REAL
+  /object_info, and a graph→orphans→run composition on one session.
+- Unit suite: 278 passed; CI gate green (coverage 98%, ruff, bandit clean).

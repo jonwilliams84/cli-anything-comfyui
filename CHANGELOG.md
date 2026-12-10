@@ -2,6 +2,48 @@
 
 All notable changes to this project are documented here.
 
+## [0.19.0] — 2026-12-10
+
+**`workflow graph` + `workflow orphans`** — the graph's wiring and its weight,
+the two things the harness could FIND and PATCH (…find, …set) but never SHOW.
+Through v0.18 the harness could name nodes, patch their inputs, and list the
+ones that write files — but nothing said how the nodes CONNECT. The wires hide
+inside input values of the API graph (`[8, 0]` meaning "from node 8, slot 0"),
+readable only by reconstructing it by hand. And there was a second, invisible
+shape: dead branches — nodes NO output node depends on, which the server
+executes anyway, spending the VRAM the live render then loses to a CUDA OOM.
+
+- **`workflow graph [PATH]`** — the DAG as Kahn layers: layer 0 is every node
+  with no wires in (the sources), each next layer consumes only the layers
+  above it, which is the order the server's own executor walks the graph in.
+  Every node is annotated with its incoming wires (`model:6.0` = input `model`
+  from node 6, slot 0), marked `[OUTPUT]` when its class writes files, and
+  marked `[DEAD]` when it feeds no output. `--json` carries the same thing as
+  structured layers plus a flat edge list. Takes `--path FILE` (either
+  format), else the session graph, like `info`/`find`/`outputs`. A dependency
+  CYCLE is an error naming every node that ends up unlayerable — one that a
+  member of the loop feeds as well — because the server would refuse such a
+  graph, and finding that out at queue time is the expensive way.
+- **`workflow orphans [PATH]`** — the fourth pre-flight check, next to deps
+  (node TYPES), validate (graph SHAPE), and models (model FILES): this one is
+  the graph's WEIGHT. Reachability is walked back from the output nodes over
+  the graph's own wires, so a reported node provably cannot change any file
+  `run` will download — yet the server will still execute it. It exits 0 WITH
+  orphans (a finding, not a failure — `workflow orphans && run` composes),
+  but a graph with no output node is answered with the standard "nothing
+  writes files" warning plus the reason the analysis means nothing there:
+  from no output, everything is dead.
+- New core functions in `core/workflow.py`, alongside `diff_graphs` and
+  `model_refs`: `edge_map` (only real wires — a `[node_id, slot]` list whose
+  node exists in the graph; a widget value like a sampler's two-name list is
+  not a wire, and a link to a node not in the graph is not an edge of it),
+  `topo_layers` (the layering, with cycle refusal), and `dead_nodes`
+  (output-cone reachability, returning the same `{"node", "class_type"}` row
+  shape `outputs()` uses).
+- 17 new unit tests (278, all passing) and 4 new E2E tests — a live graph
+  layered, a dead branch found, a cycle refused through the real
+  `/object_info`, and a graph→orphans→run composition on one session.
+
 ## [0.18.2] — 2026-12-02
 
 Patch release: no functional changes to the CLI. Fixes the red

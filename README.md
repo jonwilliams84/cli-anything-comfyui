@@ -37,6 +37,8 @@ cli-anything-comfyui workflow models my-api.json  # are the model FILES it names
 cli-anything-comfyui workflow subgraphs my.json # what each subgraph definition contains
 cli-anything-comfyui workflow convert my.json   # canvas -> runnable API graph (subgraphs expand)
 cli-anything-comfyui workflow outputs my-api.json  # which nodes in a graph write files
+cli-anything-comfyui workflow graph my-api.json  # layers + wiring: what feeds what, in execution order
+cli-anything-comfyui workflow orphans my-api.json  # dead branches the server would still run
 cli-anything-comfyui workflow set 3 seed 42     # patch one input
 cli-anything-comfyui run --download ./out       # queue, wait, fetch what it made
 cli-anything-comfyui run --extra-data '{"filename": "job1"}'   # metadata with the prompt
@@ -86,6 +88,16 @@ ending in `_name`, checked against the server's own `/models` listings, all
 folders). Both of the first two pass a graph whose CheckpointLoaderSimple names
 a checkpoint that is not on disk; that graph queues clean and dies seconds into
 execution. `workflow models` exits 1 when something is missing.
+
+**Seeing the wiring, and the weight.** `workflow graph` reads the graph back
+as the execution order it actually runs in — Kahn layers, with every node's
+wires annotated (`model:6.0` = input `model` from node 6, slot 0), output
+nodes marked, and a cyclic graph refused with every node stuck in it, before
+a queue slot is spent. `workflow orphans` names the branches NO output node
+depends on — the preview chain a final edit made redundant, the SaveImage
+muted in the canvas that convert still kept — which the server executes
+anyway, burning the VRAM the live render then loses to a CUDA OOM. A
+finding, not a failure: it exits 0, so `workflow orphans && run` composes.
 
 **Not lying about what happened.** Outputs are read from every bucket — images,
 gifs, videos, audio — because code that reads only `images` finds nothing for

@@ -145,6 +145,42 @@ membership anywhere, not membership in a predicted folder. A graph with no
 model inputs never polls /models at all, so a folder outage cannot fail an
 irrelevant check. Exits 1 when something is missing.
 
+### Topology: `workflow graph`, and `workflow orphans` — the graph's wiring and weight
+
+`workflow find` names nodes and `workflow set` patches them, but through v0.18
+nothing said how the nodes CONNECT. The API graph is a `node -> class_type,
+inputs` mapping and the wires hide inside its input values (`[8, 0]` means
+"from node 8, slot 0"), which is unreadable without reconstructing it by
+hand. Two commands now read it back:
+
+- **`workflow graph [PATH]`** — the DAG as KAHN LAYERS: layer 0 is every node
+  with no wires in (sources), each next layer consumes only the layers above
+  it — which is the order the server's own executor walks the graph in. Every
+  node is annotated with its incoming wires (`model:6.0` = input `model` from
+  node 6, slot 0), marked `[OUTPUT]` when the schema says its class writes
+  files, and marked `[DEAD]` when it feeds no output. `--json` carries the
+  same thing as structured layers plus a flat edge list. A dependency cycle
+  is an ERROR naming every node that ends up unlayerable — one that a member
+  of the loop feeds as well — because the server would refuse this graph and
+  "found out at queue time" is the expensive way to learn it.
+- **`workflow orphans [PATH]`** — the fourth pre-flight check, next to deps
+  (node TYPES), validate (SHAPE) and models (model FILES): this one is the
+  graph's WEIGHT. Reachability is walked BACK from the output nodes over the
+  graph's own wires, so a node not on that cone provably cannot change any
+  file `run` will download — yet the server executes it anyway, and the VRAM
+  it burns is VRAM the live render then loses. The everyday shape is the
+  preview chain a final edit made redundant, or the SaveImage muted in the
+  canvas that convert still kept. It exits 0 WITH orphans — a finding, not a
+  failure — so it composes (`workflow orphans && run --download ./out`), but
+  a graph with no output node is answered with the standard "nothing writes
+  files" warning, since from no output everything is dead and the analysis
+  says nothing useful.
+
+Both accept `--path FILE` (either format), defaulting to the session graph,
+like `info`/`find`/`outputs`. The functions live in `core/workflow.py`
+(`edge_map`, `topo_layers`, `dead_nodes`) next to `diff_graphs` and
+`model_refs`, and treat the same `[id, slot]` list convention as a wire.
+
 ### Batch variation: `sweep`, and why it is not `windows`
 
 The most-scripted loop over this server is varying one input of one graph — a
