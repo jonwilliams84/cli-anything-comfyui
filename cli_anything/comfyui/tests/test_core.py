@@ -4164,3 +4164,231 @@ def test_sample_frames_all_frames_failing_is_an_error(tmp_path, monkeypatch):
     )
     with pytest.raises(ComfyError, match="extracted no frames from .*cannot decode"):
         review_core.sample_frames(str(video))
+
+
+# ----------------------------------------------------------------- topology
+
+
+def _chain_api():
+    """A canonical small render graph, plus a preview chain that goes nowhere.
+
+    Layers: 5, 6 (sources) -> 3 (KSampler) -> 8 (VAEDecode) -> 9 (SaveImage).
+    Node 11 is a second KSampler that produces pixels nothing consumes, and
+    node 5's latent feeds only it — exactly what a canvas looks like after a
+    final edit made the preview chain redundant.
+    """
+    return {
+        "6": {"class_type": "CheckpointLoaderSimple", "inputs": {}},
+        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 512}},
+        "3": {"class_type": "KSampler", "inputs": {"model": ["6", 0], "seed": 42}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["6", 1]}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0]}},
+        "11": {"class_type": "KSampler", "inputs": {"model": ["6", 0], "seed": 7}},
+    }
+
+
+def test_edge_map_collects_only_real_wires():
+    api = _chain_api()
+    wires = wf.edge_map(api)
+    assert ("model", "6", 0) in wires["3"]
+    assert ("samples", "3", 0) in wires["8"]
+    # a widget value that happens to be a flat list of two scalars must not
+    # become a wire just because len == 2
+    api_widget = {
+        "1": {"class_type": "KSampler", "inputs": {"sampler_name": ["euler", "dpmpp_2m"]}},
+        "2": {"class_type": "VAEDecode", "inputs": {}},
+    }
+    assert wf.edge_map(api_widget) == {}, "a widget tuple must not read as a wire"
+    # and a wire to a node NOT in the graph is not an edge of this graph
+    dangling = {"1": {"class_type": "KSampler", "inputs": {"model": ["99", 0], "seed": 1}}}
+    assert wf.edge_map(dangling) == {}
+
+
+def test_edge_map_accepts_integer_node_links():
+    api = {
+        "1": {"class_type": "EmptyImage", "inputs": {}},
+        "2": {"class_type": "SaveImage", "inputs": {"images": [1, 0]}},
+    }
+    assert wf.edge_map(api) == {"2": [("images", "1", 0)]}
+
+
+def test_topo_layers_orders_sources_before_consumers():
+    layers = wf.topo_layers(_chain_api())
+    flat = [nid for layer in layers for nid in layer]
+    assert flat.index("6") < flat.index("3") < flat.index("8") < flat.index("9")
+    # independent sources share the first layer
+    assert layers[0] == ["5", "6"]
+    assert layers[-1] == ["9"]
+    # ids sort the stable way: numerically, not lexically
+    assert layers[2] == ["8"]
+
+
+def test_topo_layers_of_an_empty_graph_is_an_empty_list():
+    assert wf.topo_layers({}) == []
+
+
+def test_topo_layers_names_every_node_stuck_in_a_cycle():
+    api = {
+        "1": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "seed": 1}},
+        "2": {"class_type": "VAEDecode", "inputs": {"samples": ["1", 0], "vae": ["1", 1]}},
+        "3": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+    }
+    with pytest.raises(wf.WorkflowError) as err:
+        wf.topo_layers(api)
+    assert "cycle" in str(err.value) and "1" in str(err.value) and "2" in str(err.value)
+    # node 3 consumes a member of the cycle, so it never gets its last input
+    # either — the message is honest: ALL of them cannot be layered
+    assert "3" in str(err.value)
+
+
+def test_topo_layers_flags_a_self_loop():
+    api = {"1": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "seed": 1}}}
+    with pytest.raises(wf.WorkflowError, match="cycle"):
+        wf.topo_layers(api)
+
+
+def test_dead_nodes_names_the_branch_nothing_consumes():
+    dead = wf.dead_nodes(_chain_api(), OI)
+    assert [o["node"] for o in dead["orphans"]] == ["5", "11"], "sorted the stable way"
+    assert {o["node"] for o in dead["orphans"]} == {"5", "11"}
+    assert [o["node"] for o in dead["output_nodes"]] == ["9"]
+    live_ids = {o["node"] for o in dead["live"]}
+    assert live_ids == {"3", "6", "8", "9"}
+
+
+def test_dead_nodes_returns_an_empty_orphan_set_for_a_trim_graph():
+    api = {k: v for k, v in _chain_api().items() if k not in ("5", "11")}
+    dead = wf.dead_nodes(api, OI)
+    assert dead["orphans"] == [] and dead["live"]
+    assert [o["node"] for o in dead["output_nodes"]] == ["9"]
+
+
+def test_dead_nodes_holds_everything_orphaned_when_no_output_exists():
+    api = {k: v for k, v in _chain_api().items() if k != "9"}
+    dead = wf.dead_nodes(api, OI)
+    assert dead["output_nodes"] == []
+    assert {o["node"] for o in dead["orphans"]} == set(api), (
+        "nothing can reach an output that does not exist"
+    )
+
+
+# -------------------------------------------------- topology over the CLI
+
+
+def test_workflow_graph_renders_layers_wires_and_dead_marks(tmp_path, monkeypatch):
+    """Against the session graph, human output groups nodes into layers."""
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(tmp_path / "s.json", _chain_api())
+    r = runner.invoke(cl.cli, ["--session", str(p), "workflow", "graph"])
+    assert r.exit_code == 0, r.output
+    lines = r.output.splitlines()
+    assert "6 nodes in 4 layer(s), 1 output node(s), 2 dead node(s)" in lines[0]
+    assert "layer 0" in r.output and "layer 3" in r.output
+    assert "KSampler  ← model:6.0" in r.output
+    assert "[OUTPUT]" in r.output and "[DEAD" in r.output
+    assert "WARNING: no output node" not in r.output
+
+
+def test_workflow_graph_json_carries_layers_edges_and_orphans(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(tmp_path / "s.json", _chain_api())
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "--session", str(p), "workflow", "graph"]).output
+    )
+    assert d["nodes"] == 6 and d["layer_count"] == 4
+    assert d["orphan_count"] == 2
+    assert d["output_nodes"][0]["node"] == "9"
+    layer0 = [row["node"] for row in d["layers"][0]["nodes"]]
+    assert layer0 == ["5", "6"]
+    sampler = next(row for row in d["layers"][1]["nodes"] if row["node"] == "3")
+    assert "model:6.0" in sampler["wires"]
+    assert not sampler["dead"]
+    # node 11 depends on 6, so it layers beside the 3 it shadows
+    dead11 = next(row for row in d["layers"][1]["nodes"] if row["node"] == "11")
+    assert dead11["dead"] and not dead11["output"]
+    assert {"from": "8", "slot": 0, "to": "9", "input": "images"} in d["edges"]
+
+
+def test_workflow_graph_refuses_a_cyclic_graph_before_a_queue_slot_is_spent(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    cyclic = {
+        "1": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "seed": 1}},
+        "2": {"class_type": "VAEDecode", "inputs": {"samples": ["1", 0], "vae": ["1", 1]}},
+    }
+    p = _seed_session(tmp_path / "s.json", cyclic)
+    r = runner.invoke(cl.cli, ["--json", "--session", str(p), "workflow", "graph"])
+    assert r.exit_code == 1
+    assert "cycle" in r.output and "1" in r.output
+
+
+def test_workflow_graph_accepts_a_file_with_the_path_option(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _write_api_graph(tmp_path / "g.json")
+    d = json.loads(runner.invoke(cl.cli, ["--json", "workflow", "graph", "--path", str(p)]).output)
+    assert d["nodes"] == 2 and d["layer_count"] == 2
+    assert d["output_count"] == 1 and d["orphan_count"] == 0
+
+
+def test_workflow_graph_with_no_graph_loaded_says_how_to_get_one(monkeypatch, tmp_path):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    r = runner.invoke(cl.cli, ["--session", str(tmp_path / "s.json"), "workflow", "graph"])
+    assert r.exit_code == 1 and "no workflow loaded" in r.output
+    assert "workflow convert" in r.output
+
+
+def test_workflow_orphans_reports_dead_nodes_and_exits_0(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(tmp_path / "s.json", _chain_api())
+    r = runner.invoke(cl.cli, ["--session", str(p), "workflow", "orphans"])
+    assert r.exit_code == 0, r.output
+    assert "2 feeding no output" in r.output
+    assert "dead: node 11 (KSampler)" in r.output
+    assert "dead: node 5 (EmptyLatentImage)" in r.output
+
+
+def test_workflow_orphans_json_shapes_like_outputs(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(tmp_path / "s.json", _chain_api())
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "--session", str(p), "workflow", "orphans"]).output
+    )
+    assert d["nodes"] == 6 and d["orphan_count"] == 2
+    assert [o["node"] for o in d["orphans"]] == ["5", "11"]
+    assert {o["class_type"] for o in d["orphans"]} == {"KSampler", "EmptyLatentImage"}
+    assert d["output_count"] == 1
+    assert {o["node"] for o in d["live"]} == {"3", "6", "8", "9"}
+
+
+def test_workflow_orphans_is_clean_for_a_trim_graph_and_warns_without_outputs(
+    tmp_path, monkeypatch
+):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(
+        tmp_path / "s.json", {k: v for k, v in _chain_api().items() if k not in ("5", "11")}
+    )
+    r = runner.invoke(cl.cli, ["--session", str(p), "workflow", "orphans"])
+    assert r.exit_code == 0 and "0 feeding no output" in r.output
+    d = json.loads(
+        runner.invoke(
+            cl.cli,
+            ["--json", "--session", str(p), "workflow", "orphans"],
+        ).output
+    )
+    assert d["orphan_count"] == 0
+    # no output node at all: the analysis is meaningless, and the command says so
+    p2 = _seed_session(
+        tmp_path / "s2.json",
+        {k: v for k, v in _chain_api().items() if k != "9"},
+    )
+    r2 = runner.invoke(cl.cli, ["--session", str(p2), "workflow", "orphans"])
+    assert r2.exit_code == 0
+    assert "WARNING: no output node" in r2.output and "meaningless" in r2.output
+    assert r2.output.count("dead:") >= 5
