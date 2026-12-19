@@ -39,6 +39,7 @@ cli-anything-comfyui workflow convert my.json   # canvas -> runnable API graph (
 cli-anything-comfyui workflow outputs my-api.json  # which nodes in a graph write files
 cli-anything-comfyui workflow graph my-api.json  # layers + wiring: what feeds what, in execution order
 cli-anything-comfyui workflow orphans my-api.json  # dead branches the server would still run
+cli-anything-comfyui workflow prune my-api.json -o live.json  # remove them, keep what renders
 cli-anything-comfyui workflow set 3 seed 42     # patch one input
 cli-anything-comfyui run --download ./out       # queue, wait, fetch what it made
 cli-anything-comfyui run --extra-data '{"filename": "job1"}'   # metadata with the prompt
@@ -98,6 +99,10 @@ depends on — the preview chain a final edit made redundant, the SaveImage
 muted in the canvas that convert still kept — which the server executes
 anyway, burning the VRAM the live render then loses to a CUDA OOM. A
 finding, not a failure: it exits 0, so `workflow orphans && run` composes.
+`workflow prune` is the step `orphans` stops short of: it removes what the
+report lists, keeping exactly the cone that renders — `-o live.json` writes it,
+and `--load` (the default) also replaces the session graph so `run` picks it
+up. With no output node it refuses rather than deleting every node.
 
 **Not lying about what happened.** Outputs are read from every bucket — images,
 gifs, videos, audio — because code that reads only `images` finds nothing for

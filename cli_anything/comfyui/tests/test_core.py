@@ -4392,3 +4392,110 @@ def test_workflow_orphans_is_clean_for_a_trim_graph_and_warns_without_outputs(
     assert r2.exit_code == 0
     assert "WARNING: no output node" in r2.output and "meaningless" in r2.output
     assert r2.output.count("dead:") >= 5
+
+
+# ------------------------------------------------------- refine: workflow prune
+
+
+def test_prune_removes_only_what_cannot_reach_an_output():
+    api = _chain_api()
+    res = wf.prune(api, OI)
+    # the live cone survives byte-for-byte, wired inputs and all
+    assert res["graph"] == {k: v for k, v in api.items() if k in ("3", "6", "8", "9")}
+    assert [o["node"] for o in res["removed"]] == ["5", "11"]
+    assert res["nodes_before"] == 6 and res["nodes_after"] == 4
+    assert res["pruned"] is True and res["nodes_after"] == len(res["live"])
+    assert res["output_nodes"] == [{"node": "9", "class_type": "SaveImage"}]
+
+
+def test_prune_leaves_the_input_untouched_and_hands_back_a_copy():
+    api = _chain_api()
+    before = json.dumps(api, sort_keys=True)
+    res = wf.prune(api, OI)
+    assert json.dumps(api, sort_keys=True) == before, "prune must not mutate its input"
+    # editing the result cannot leak into the caller's graph either
+    res["graph"].setdefault("9", {}).setdefault("inputs", {})["images"] = ["99", 0]
+    assert api["9"]["inputs"]["images"] == ["8", 0]
+
+
+def test_prune_of_an_already_live_graph_changes_nothing():
+    api = {k: v for k, v in _chain_api().items() if k not in ("5", "11")}
+    res = wf.prune(api, OI)
+    assert res["pruned"] is False and res["removed"] == []
+    assert res["graph"] == api and res["nodes_after"] == 4
+
+
+def test_prune_refuses_a_graph_with_no_output_node():
+    api = {k: v for k, v in _chain_api().items() if k != "9"}
+    with pytest.raises(wf.WorkflowError, match="no output node"):
+        wf.prune(api, OI)
+
+
+def test_prune_does_not_touch_titles_overrides_or_dangling_widget_values():
+    api = {
+        "4": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "a.safetensors"},
+            "_meta": {"title": "the checkpoint"},
+        },
+        "3": {"class_type": "KSampler", "inputs": {"seed": 42, "model": ["4", 0]}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ["3", 0]}},
+        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 512}},
+    }
+    res = wf.prune(api, OI)
+    assert set(res["graph"]) == {"3", "4", "9"}
+    assert res["graph"]["4"]["_meta"]["title"] == "the checkpoint"
+    assert res["graph"]["4"]["inputs"]["ckpt_name"] == "a.safetensors"
+
+
+def test_workflow_prune_reports_writes_and_loads_back(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    out = tmp_path / "pruned.json"
+    p = _seed_session(tmp_path / "s.json", _chain_api())
+    d = json.loads(
+        runner.invoke(
+            cl.cli, ["--json", "--session", str(p), "workflow", "prune", "-o", str(out)]
+        ).output
+    )
+    assert d["removed_count"] == 2 and d["nodes_after"] == 4 and d["pruned"] is True
+    assert {o["node"] for o in d["removed"]} == {"5", "11"}
+    assert d["out"] == str(out) and d["output_count"] == 1
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert set(written) == {"3", "6", "8", "9"}
+    # --load is the default: the session now runs the pruned graph
+    assert set(sess.load(str(p))["workflow"]) == {"3", "6", "8", "9"}
+    human = runner.invoke(cl.cli, ["--session", str(p), "workflow", "prune", "--no-load"])
+    assert human.exit_code == 0 and "nothing to prune" in human.output
+
+
+def test_workflow_prune_from_a_file_without_load_leaves_the_session(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    g = str(tmp_path / "g.json")
+    with open(g, "w", encoding="utf-8") as fh:
+        json.dump(_chain_api(), fh)
+    session = tmp_path / "s.json"
+    d = json.loads(
+        runner.invoke(
+            cl.cli,
+            ["--json", "--session", str(session), "workflow", "prune", "--path", g, "--no-load"],
+        ).output
+    )
+    assert d["source"] == g and d["pruned"] is True and d["session"] is None
+    assert sess.load(str(session))["workflow"] is None, "--no-load must not touch the session"
+
+
+def test_workflow_prune_with_no_output_node_fails_loudly(tmp_path, monkeypatch):
+    fake = FakeServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    p = _seed_session(tmp_path / "s.json", {k: v for k, v in _chain_api().items() if k != "9"})
+    r = runner.invoke(cl.cli, ["--json", "--session", str(p), "workflow", "prune"])
+    assert r.exit_code == 1 and "no output node" in r.output
+
+
+def test_workflow_prune_without_a_workflow_says_so(tmp_path):
+    r = runner.invoke(
+        cl.cli, ["--json", "--session", str(tmp_path / "s.json"), "workflow", "prune"]
+    )
+    assert r.exit_code == 1 and "no workflow loaded" in r.output

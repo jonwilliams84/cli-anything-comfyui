@@ -1017,3 +1017,108 @@ class TestCLITopologySubprocess:
         dl = str(tmp_path / "out")
         r = json.loads(self._run(["--json", "--session", sess, "run", "--download", dl]).stdout)
         assert r["output_count"] > 0
+
+
+class TestCLIPruneSubprocess:
+    """`workflow prune` against a REAL server.
+
+    The reachability logic is pure logic (unit-tested in test_core.py); here
+    the command has to survive the real /object_info, real output-node
+    detection, and still leave a session the server ACCEPTS and RENDERS — the
+    difference between pruning a graph and mangling it.
+    """
+
+    CLI_BASE = _resolve_cli("cli-anything-comfyui")
+
+    def _run(self, args, check=True):
+        proc = subprocess.run(
+            self.CLI_BASE + args, capture_output=True, text=True, timeout=600, check=False
+        )
+        if check:
+            assert proc.returncode == 0, f"{args} -> {proc.returncode}\n{proc.stderr[-2000:]}"
+        return proc
+
+    def _seed(self, tmp_path, graph):
+        sess = str(tmp_path / "s.json")
+        g = str(tmp_path / "g.json")
+        with open(g, "w", encoding="utf-8") as fh:
+            json.dump(graph, fh)
+        self._run(["--json", "--session", sess, "workflow", "convert", g])
+        return sess
+
+    def test_workflow_prune_removes_a_dead_branch_and_the_session_renders(self, tmp_path):
+        sess = self._seed(
+            tmp_path,
+            {
+                "1": {
+                    "class_type": "EmptyImage",
+                    "inputs": {"width": 64, "height": 64, "batch_size": 1, "color": 0},
+                },
+                "2": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["1", 0], "filename_prefix": "e2e_prune"},
+                },
+                "3": {
+                    "class_type": "EmptyImage",
+                    "inputs": {"width": 256, "height": 256, "batch_size": 1, "color": 255},
+                },
+            },
+        )
+        o = json.loads(self._run(["--json", "--session", sess, "workflow", "orphans"]).stdout)
+        assert o["orphan_count"] == 1 and o["orphans"][0]["node"] == "3"
+        d = json.loads(self._run(["--json", "--session", sess, "workflow", "prune"]).stdout)
+        assert d["pruned"] is True
+        assert d["removed_count"] == 1 and d["removed"][0]["node"] == "3"
+        assert d["nodes_after"] == 2 and d["output_count"] == 1
+        # the session now holds ONLY the live cone — and the server accepts it
+        d = json.loads(self._run(["--json", "--session", sess, "workflow", "orphans"]).stdout)
+        assert d["orphan_count"] == 0
+        r = json.loads(self._run(["--json", "--session", sess, "run"]).stdout)
+        assert r["output_count"] > 0
+
+    def test_workflow_prune_writes_a_file_the_server_would_accept(self, tmp_path):
+        sess = self._seed(
+            tmp_path,
+            {
+                "1": {
+                    "class_type": "EmptyImage",
+                    "inputs": {"width": 64, "height": 64, "batch_size": 1, "color": 0},
+                },
+                "2": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["1", 0], "filename_prefix": "e2e_prune_o"},
+                },
+                "3": {
+                    "class_type": "EmptyImage",
+                    "inputs": {"width": 256, "height": 256, "batch_size": 1, "color": 255},
+                },
+            },
+        )
+        out = str(tmp_path / "pruned.json")
+        d = json.loads(
+            self._run(
+                ["--json", "--session", sess, "workflow", "prune", "-o", out, "--no-load"]
+            ).stdout
+        )
+        assert d["pruned"] is True and d["session"] is None
+        v = json.loads(
+            self._run(["--json", "--session", sess, "workflow", "validate", "--path", out]).stdout
+        )
+        assert v["ok"] is True and v["nodes"] == 2
+
+    def test_workflow_prune_of_an_all_live_graph_changes_nothing(self, tmp_path):
+        sess = self._seed(
+            tmp_path,
+            {
+                "1": {
+                    "class_type": "EmptyImage",
+                    "inputs": {"width": 64, "height": 64, "batch_size": 1, "color": 0},
+                },
+                "2": {
+                    "class_type": "SaveImage",
+                    "inputs": {"images": ["1", 0], "filename_prefix": "e2e_prune_live"},
+                },
+            },
+        )
+        d = json.loads(self._run(["--json", "--session", sess, "workflow", "prune"]).stdout)
+        assert d["pruned"] is False and d["removed_count"] == 0 and d["nodes_after"] == 2
