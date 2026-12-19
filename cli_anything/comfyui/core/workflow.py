@@ -1125,3 +1125,46 @@ def dead_nodes(api, object_info):
         "orphans": _rows(set(api) - reach),
         "live": _rows(reach),
     }
+
+
+def prune(api, object_info):
+    """Cut the dead branches `dead_nodes` reports off a COPY of the graph.
+
+    `workflow orphans` names the nodes the server will execute for nothing;
+    this is its actionable counterpart: the same backward walk from the output
+    nodes decides what to KEEP, and every node that cannot influence any of
+    them is dropped — so the pruned graph renders exactly what the original
+    would, in less VRAM, without the dead branches' load, checkpoint reads or
+    preview renders. The original is never mutated (the result is a deep
+    copy), because `orphans` is a triage report a caller may want to keep while
+    a second caller acts on it.
+
+    A graph with NO output node raises rather than deleting everything: with no
+    roots, reachability is empty and every node is an orphan — deleting the
+    user's whole graph because they mistyped the output check is not a
+    refinement, it is a data loss story. The exception names the way out.
+
+    Returns `{"graph", "removed", "nodes_before", "nodes_after", "output_nodes",
+    "live", "pruned"}` — `graph` is the pruned API graph, `removed`/`live` are
+    rows in the same `{"node", "class_type"}` shape `outputs()` uses, and
+    `pruned` is False when there was nothing to remove (the copy is then
+    identical, so callers can keep going without a "was it mutated" check).
+    """
+    api = api or {}
+    dead = dead_nodes(api, object_info)
+    if not dead["output_nodes"]:
+        raise WorkflowError(
+            "no output node — pruning would delete EVERY node "
+            f"({len(api)}); add an output node first (see `workflow outputs`)"
+        )
+    orphans = {row["node"] for row in dead["orphans"]}
+    graph = copy.deepcopy({nid: entry for nid, entry in api.items() if nid not in orphans})
+    return {
+        "graph": graph,
+        "removed": dead["orphans"],
+        "nodes_before": len(api),
+        "nodes_after": len(graph),
+        "output_nodes": dead["output_nodes"],
+        "live": dead["live"],
+        "pruned": bool(orphans),
+    }

@@ -12,8 +12,8 @@ RTX 3090, reachable from WSL at `127.0.0.1:8188`, 1805 node types installed.
 
 ## Inventory plan
 
-- `test_core.py` — 278 unit tests, synthetic graphs and a fake client, no server
-- `test_full_e2e.py` — 45 tests against the real server, including subprocess
+- `test_core.py` — 287 unit tests, synthetic graphs and a fake client, no server
+- `test_full_e2e.py` — 51 tests against the real server, including subprocess
 
 ## Unit test plan (`test_core.py`)
 
@@ -685,3 +685,42 @@ VRAM the live render then loses to a CUDA OOM.
   a dead branch found in a live graph, a cycle refused through the REAL
   /object_info, and a graph→orphans→run composition on one session.
 - Unit suite: 278 passed; CI gate green (coverage 98%, ruff, bandit clean).
+
+## 2026-12-19 — v0.20.0: `workflow prune` (the step `orphans` stops short of)
+
+**Gap:** v0.19 could NAME the dead branches (`workflow orphans`) but could not
+REMOVE them. The agent's next step — "delete the nodes the report listed" —
+was hand-editing JSON, hoping no live wire pointed at one. Pruning is the
+action phase of the topology check: the same backward reachability walk
+decides what to KEEP, and everything off the output cone is dropped, so the
+server stops executing the redundant samplers and previews that were burning
+the VRAM the live render loses to a CUDA OOM.
+
+- **`workflow prune [--path FILE] [-o OUT] [--[no-]load]`** — prunes a file
+  (either format) or the session graph. `-o OUT` writes the pruned graph;
+  `--load` (the default) also replaces the session graph so `run` picks it up
+  (the session source becomes the written file when `--out` was given);
+  `--no-load` leaves the session untouched — the report is still true, but
+  nothing persists, and the human output says so. `--json` carries
+  `{source, out, nodes_before, nodes_after, removed_count, removed,
+  output_count, pruned, session}`. With no orphans: pass-through, `pruned:
+  False` (idempotent, safe to put before every `run`). With NO output node:
+  exit 1, refusing to delete every node over a possibly typo'd output check.
+- New core function `prune()` in `core/workflow.py`, next to `dead_nodes`:
+  the result graph is a DEEP COPY and the input is provably never mutated;
+  raises `WorkflowError` naming the escape hatch (`workflow outputs`) when
+  there is no output node.
+- 5 new unit tests in `test_core.py` (287 total, all passing): only the
+  unable-to-reach cone removed on the canonical chain (5 and 11 gone, 3/6/8/9
+  byte-identical), input-untouched PLUS result-is-a-copy (mutating the result
+  cannot leak back), an already-live graph passes through with `pruned: False`,
+  no-output-node raises, `_meta`/title/overrides/dangling-widget-values
+  survive, and the CLI paths — human report + `--out` file + default `--load`
+  replacing the session, `--path` + `--no-load` leaving the session `workflow`
+  None, the no-output-node refusal exiting 1, and the no-graph-loaded error.
+- 3 new E2E tests in `test_full_e2e.py` (not part of the CI gate, real
+  server as always): a dead branch pruned off a live graph with the session
+  then rendering (`orphans → prune → orphans → run`), `--out` writing a file
+  the same harness's `validate` accepts, and an all-live graph changing
+  nothing.
+- Unit suite: 287 passed; CI gate green (coverage, ruff, bandit clean).

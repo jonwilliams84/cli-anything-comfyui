@@ -2,6 +2,43 @@
 
 All notable changes to this project are documented here.
 
+## [0.20.0] — 2026-12-19
+
+**`workflow prune`** — the action phase of the topology check. v0.19 gave the
+harness eyes on the graph's weight (`workflow graph` reads the wiring in
+execution order, `workflow orphans` names the dead branches the server will
+execute for nothing, burning the VRAM the live render then loses to a CUDA
+OOM). But the acting half was still done by hand: after `orphans` reported the
+dead nodes, the agent had to edit the JSON itself, hoping no live wire pointed
+at one. `workflow prune` closes that loop.
+
+- **`workflow prune [--path FILE] [-o OUT] [--load/--no-load]`** — prunes a
+  graph FILE (either format) or the session graph. The SAME backward walk from
+  the output nodes decides what to keep; everything off the cone is dropped
+  from a DEEP-COPIED result, never mutating the input — a pruned graph renders
+  exactly what the original would, minus the redundant samplers, previews and
+  checkpoint reads. `-o OUT` writes the pruned graph; `--load` (the default)
+  also replaces the session graph so `run` picks it up (the session source
+  becomes the written file when `--out` was given); `--no-load` leaves the
+  session untouched, and the human output says so when nothing was persisted.
+  With NO orphans the graph passes through unchanged, `pruned: False` —
+  idempotent, safe to put before every `run`. With NO output node it REFUSES
+  with exit 1 instead of deleting every node over what may be a typo'd output
+  check; the error names the way out (`workflow outputs`). Every command
+  output supports `--json`, shaped as `{source, out, nodes_before,
+  nodes_after, removed_count, removed, output_count, pruned, session}`.
+- New core function `prune()` in `core/workflow.py`, next to `dead_nodes`,
+  returning `{graph, removed, nodes_before, nodes_after, output_nodes, live,
+  pruned}` in the same `{"node", "class_type"}` row shapes the rest of the
+  module uses.
+- Why this matters: `workflow orphans && workflow prune && run` is now the
+  whole pre-flight-and-act sequence a busy 24 GB card needs — triage the
+  weight, cut it, render only what is live — with no hand-edited JSON in
+  between.
+- 9 new unit tests in `test_core.py` (287 total) and 3 new E2E tests in
+  `test_full_e2e.py` (51 total); CI gate green (coverage 98%, ruff, bandit
+  clean).
+
 ## [0.19.0] — 2026-12-10
 
 **`workflow graph` + `workflow orphans`** — the graph's wiring and its weight,

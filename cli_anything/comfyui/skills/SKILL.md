@@ -23,7 +23,8 @@ Desktop app, or `python main.py --listen 0.0.0.0 --port 8188`) or set
 - `server` — `status`, `free` (unload models / free VRAM), `interrupt`, `logs`
 - `nodes` — `list`, `search <text>`, `schema <ClassType>`
 - `workflow` — `convert`, `deps`, `info`, `find`, `set`, `unset`, `validate`,
-  `export`, `diff`
+  `export`, `diff`, `graph`, `orphans`, `prune` (`orphans` names the dead
+  branches; `prune` removes them, keeping exactly what renders)
 - `run` — queue the loaded graph, wait, report outputs; `--extra-data 'JSON'`
   rides along with the prompt (e.g. a filename the server embeds in PNG metadata)
 - `sweep` — run ONE graph many times varying named inputs: `--param

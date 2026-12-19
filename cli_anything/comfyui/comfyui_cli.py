@@ -26,7 +26,7 @@ from cli_anything.comfyui.utils.comfyui_backend import (
     outputs_of,
 )
 
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
@@ -927,6 +927,81 @@ def workflow_orphans(ctx, path, json_):
         )
     for o in orphans:
         lines.append(f"  dead: node {o['node']} ({o['class_type']})")
+    emit(ctx, payload, lines)
+
+
+@workflow.command("prune")
+@click.option(
+    "--path", "path", default=None, type=click.Path(), help="Prune a file instead of the session."
+)
+@click.option("-o", "--out", default=None, type=click.Path(), help="Write the pruned graph here.")
+@click.option(
+    "--load/--no-load",
+    "do_load",
+    default=True,
+    help="Replace the session graph with the pruned one.",
+)
+@json_option
+@click.pass_context
+def workflow_prune(ctx, path, out, do_load, json_):
+    """Drop every node that feeds no output, and keep what renders.
+
+    The action `workflow orphans` stops short of: orphans REPORTS the dead
+    branches, this one removes them. The server runs the same live cone — a
+    pruned graph cannot render anything the original would not — but without
+    executing the redundant samplers and previews that were spending the VRAM
+    the live render loses to a CUDA OOM. With no orphans the graph is passed
+    through unchanged and `pruned` is False; with NO output node it refuses
+    (pruning would delete every node). `-o` writes the pruned graph to a file;
+    `--load` (the default) also replaces the session graph so `run` picks it
+    up, `--no-load` leaves the session alone.
+    """
+    _merge_json(ctx, json_)
+    api = _graph(ctx, path)
+    try:
+        result = wf.prune(api, _object_info(ctx))
+    except (wf.WorkflowError, ComfyError) as exc:
+        die(str(exc))
+    pruned = result["graph"]
+    out_path = None
+    if out:
+        out_path = os.path.abspath(os.path.expanduser(out))
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as fh:
+            _json.dump(pruned, fh, indent=2, sort_keys=True)
+    saved = None
+    if do_load:
+        st = _state(ctx)
+        st["workflow"] = pruned
+        if out_path:
+            st["workflow_source"] = out_path
+        saved = _autosave(ctx, st)
+    payload = {
+        "source": path or "session",
+        "out": out_path,
+        "nodes_before": result["nodes_before"],
+        "nodes_after": result["nodes_after"],
+        "removed_count": len(result["removed"]),
+        "removed": result["removed"],
+        "output_count": len(result["output_nodes"]),
+        "pruned": result["pruned"],
+        "session": saved,
+    }
+    lines = [
+        (
+            f"pruned {payload['removed_count']} of {result['nodes_before']} node(s) — "
+            f"{result['nodes_after']} left, "
+            f"{len(result['output_nodes'])} output node(s) kept"
+        )
+        if result["pruned"]
+        else f"nothing to prune — all {result['nodes_before']} node(s) feed an output"
+    ]
+    for o in result["removed"][:8]:
+        lines.append(f"  removed: node {o['node']} ({o['class_type']})")
+    if out_path:
+        lines.append(f"  wrote {out_path}")
+    if not out_path and not do_load:
+        lines.append("  NOTE: not saved — pass -o to write a file or --load to keep it")
     emit(ctx, payload, lines)
 
 
@@ -1941,7 +2016,7 @@ def repl(ctx):
         "status": "session + server state",
         "server": "status / features / embeddings / free / interrupt / logs",
         "nodes": "list / search / schema",
-        "workflow": "convert / deps / models / info / find / set / unset / validate / export / diff / subgraphs",
+        "workflow": "convert / deps / models / info / find / set / unset / validate / export / diff / subgraphs / graph / orphans / prune",
         "run": "queue the loaded graph and wait",
         "sweep": "run ONE graph many times, varying named inputs",
         "windows": "run several graphs, freeing VRAM between them",

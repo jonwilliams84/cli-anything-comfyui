@@ -83,7 +83,9 @@ lines in which **66 re-implement `queue_prompt`, 62 re-implement history polling
                outputs, deps, subgraphs (what each subgraph definition
                contains), models (the model FILES a graph names, checked
                against the server's own /models listings), get/set/unset a
-               node input, export the patched graph, diff it against a file
+               node input, export the patched graph, diff it against a file,
+               graph (the DAG as execution layers), orphans (dead branches),
+               prune (remove them, keeping exactly what renders)
     run        submit a graph and wait, with progress
     sweep      run ONE graph many times, varying named inputs (--param
                NODE.INPUT=v1,v2 zipped, --cross for the cartesian product,
@@ -180,6 +182,31 @@ Both accept `--path FILE` (either format), defaulting to the session graph,
 like `info`/`find`/`outputs`. The functions live in `core/workflow.py`
 (`edge_map`, `topo_layers`, `dead_nodes`) next to `diff_graphs` and
 `model_refs`, and treat the same `[id, slot]` list convention as a wire.
+
+### Pruning: `workflow prune` — the step `workflow orphans` stops short of
+
+`orphans` is a triage report: it names the dead branches, and the agent decides.
+That leaves the acting half done by hand — editing JSON to delete the nodes,
+and hoping no live link pointed at one. `workflow prune [PATH]` is the
+counterpart: the SAME backward walk from the output nodes decides what to keep,
+and everything off the cone is dropped from the result — deep-copied, never
+mutating the input, so a caller may keep the original `orphans` report while
+acting on the pruned graph. The pruned graph renders exactly what the original
+would, minus the redundant samplers, previews and checkpoint reads that were
+burning the VRAM the live render loses to a CUDA OOM. `--path FILE` prunes a
+file (either format), else the session graph; `-o OUT` writes the pruned graph;
+`--load` (the default) also replaces the session graph so `run` picks it up —
+with `--out` the session source points at the written file — and `--no-load`
+leaves the session untouched (the report is still true, but nothing is
+persisted, and the human output says so). With NO orphans the graph is passed
+through unchanged, `pruned: False` — idempotent, safe to put before every
+`run`. With NO output node it REFUSES with exit 1 instead of deleting
+everything: from no root every node is an orphan, and pruning would wipe the
+whole graph over what may be a typo'd output check; the error names the way
+out (`workflow outputs`). The core function `prune()` lives in
+`core/workflow.py` next to `dead_nodes` and returns
+`{graph, removed, nodes_before, nodes_after, output_nodes, live, pruned}`.
+
 
 ### Batch variation: `sweep`, and why it is not `windows`
 
