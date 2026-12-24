@@ -27,8 +27,10 @@ Desktop app, or `python main.py --listen 0.0.0.0 --port 8188`) or set
   branches; `prune` removes them, keeping exactly what renders)
 - `run` — queue the loaded graph, wait, report outputs; `--extra-data 'JSON'`
   rides along with the prompt (e.g. a filename the server embeds in PNG metadata)
-- `sweep` — ONE graph, N renders: `--param NODE.INPUT=v1,v2` (zipped), `--cross`
-  (cartesian), `--plan variants.json`; a failed variant does not abort the rest
+- `sweep` — run ONE graph many times varying named inputs: `--param
+  NODE.INPUT=v1,v2` (zipped; `--cross` for the product) or `--plan
+  variants.json`; each variant is patched onto a copy, so the session graph is
+  untouched; a failed variant does not abort the rest
 - `windows FILE1 FILE2 …` — several graphs in sequence, VRAM freed between
 - `review` — `contact [prompt_id] [--from DIR]` (one thumbnail grid of the
   images a render produced; needs the `review` Pillow extra) and
@@ -85,6 +87,11 @@ and the reason. Read it rather than retrying blind.
 
 **`--dry-run`** suppresses the session save for any mutation.
 
+**`run` only waits for prompts it submitted itself.** A prompt queued from the
+canvas, another agent or an earlier shell is awaited with
+`queue wait PROMPT_ID --download DIR` — same wait, outputs read from every
+bucket. `queue list` names the ids.
+
 **`workflow diff FILE`** answers "what did I change since the render that
 worked" — the file is the baseline, the patched session graph is the current
 state. `workflow unset NODE INPUT` removes an override instead of guessing a
@@ -108,7 +115,8 @@ each. Read it before debugging from first principles.
 
 ## Not implemented
 
-`review` needs the optional `review` Pillow extra
-(`pip install 'cli-anything-comfyui[review]'`), and `review frames` needs
-ffmpeg/ffprobe on PATH — both refuse with the exact thing to install. No
-preview bundle support.
+Subgraphs are expanded when their definition carries nodes, and reported
+unexpanded otherwise — never converted wrongly. `review` needs the optional
+`review` Pillow extra (`pip install 'cli-anything-comfyui[review]'`), and
+`review frames` needs ffmpeg/ffprobe on PATH — both refuse with the exact
+thing to install. No preview bundle support.
