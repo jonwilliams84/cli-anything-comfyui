@@ -20,7 +20,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 - ffmpeg/ffprobe only, argv lists, no shell (calls carry # nosec B603)
 import tempfile
 
 from cli_anything.comfyui.core import run as run_core
@@ -162,7 +162,10 @@ def sample_frames(video, count=8, workdir=None, ffmpeg="ffmpeg", ffprobe="ffprob
         )
     workdir = workdir or tempfile.mkdtemp(prefix="comfy-review-frames-")
     os.makedirs(workdir, exist_ok=True)
-    probe = subprocess.run(  # noqa: S603 — argv list, never shell
+    src = os.fspath(video)
+    if src.startswith("-"):  # never let a file name be read as an ffmpeg option
+        src = os.path.join(".", src)
+    probe = subprocess.run(  # noqa: S603  # nosec B603 - argv list, no shell; dash paths get ./
         [
             ffprobe,
             "-v",
@@ -171,24 +174,24 @@ def sample_frames(video, count=8, workdir=None, ffmpeg="ffmpeg", ffprobe="ffprob
             "format=duration",
             "-of",
             "default=noprint_wrappers=1:nokey=1",
-            os.fspath(video),
+            src,
         ],
         capture_output=True,
         text=True,
     )
     try:
         duration = float(probe.stdout.strip().splitlines()[0])
-    except (ValueError, IndexError):
+    except (ValueError, IndexError) as exc:
         raise ComfyError(
             f"could not read a duration from {video} — is it a media file? "
             f"(ffprobe: {(probe.stderr or 'no output').strip()[:120]})"
-        )
+        ) from exc
     frames = []
     failed = []
     for i in range(count):
         t = duration * (i + 0.5) / count
         target = frame_path(workdir, i)
-        res = subprocess.run(  # noqa: S603 — argv list, never shell
+        res = subprocess.run(  # noqa: S603  # nosec B603 - argv list, no shell; dash paths get ./
             [
                 ffmpeg,
                 "-v",
@@ -196,7 +199,7 @@ def sample_frames(video, count=8, workdir=None, ffmpeg="ffmpeg", ffprobe="ffprob
                 "-ss",
                 f"{t:.4f}",
                 "-i",
-                os.fspath(video),
+                src,
                 "-frames:v",
                 "1",
                 "-y",

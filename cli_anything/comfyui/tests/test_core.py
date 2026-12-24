@@ -4166,6 +4166,34 @@ def test_sample_frames_all_frames_failing_is_an_error(tmp_path, monkeypatch):
         review_core.sample_frames(str(video))
 
 
+def test_sample_frames_guards_dash_prefixed_video_paths(tmp_path, monkeypatch):
+    """A relative video name starting with `-` must reach ffprobe/ffmpeg as
+    `./name`, never as something that reads like an option."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-i.mp4").write_bytes(b"container")
+    seen = []
+
+    def fake_run(cmd, capture_output=None, text=None):
+        seen.append(list(cmd))
+        if os.path.basename(cmd[0]) == "ffprobe":
+            return types.SimpleNamespace(stdout="1.0\n", stderr="")
+        with open(cmd[-1], "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n")
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(review_core, "subprocess", types.SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(
+        review_core, "shutil", types.SimpleNamespace(which=lambda b: f"/usr/bin/{b}")
+    )
+    d = review_core.sample_frames("-i.mp4", count=1)
+    assert d["count"] == 1 and len(d["frames"]) == 1
+    probe_cmd, ffmpeg_cmd = seen
+    guarded = os.path.join(".", "-i.mp4")
+    assert probe_cmd[-1] == guarded
+    assert ffmpeg_cmd[ffmpeg_cmd.index("-i") + 1] == guarded
+    assert "--" not in probe_cmd + ffmpeg_cmd
+
+
 # ----------------------------------------------------------------- topology
 
 
@@ -4499,3 +4527,14 @@ def test_workflow_prune_without_a_workflow_says_so(tmp_path):
         cl.cli, ["--json", "--session", str(tmp_path / "s.json"), "workflow", "prune"]
     )
     assert r.exit_code == 1 and "no workflow loaded" in r.output
+
+
+def test_skill_docs_are_byte_identical_copies():
+    """The published `skills/` copy and the packaged `cli_anything/.../skills/`
+    copy must never drift again: one merge, one source of truth, and this test
+    fails the moment either is edited without the other."""
+    root = Path(__file__).resolve().parents[3]
+    published = root / "skills" / "cli-anything-comfyui" / "SKILL.md"
+    packaged = root / "cli_anything" / "comfyui" / "skills" / "SKILL.md"
+    assert published.is_file() and packaged.is_file()
+    assert published.read_bytes() == packaged.read_bytes()

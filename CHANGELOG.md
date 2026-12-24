@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## [0.20.1] — 2026-12-24
+
+- **`review frames` now guards a dash-prefixed video path.** A file named
+  `-i.mp4` (or any path starting with `-`) was passed straight to ffmpeg/ffprobe
+  and could be parsed as an option instead of an input; such a name is now
+  passed as `./-name`, and the calls are argv lists with no shell. The refusal
+  message for an unprobeable file is unchanged, but the underlying parse error
+  now chains as its `__cause__` (`raise ... from`).
+- **The two `SKILL.md` copies are merged and kept byte-identical** (one new
+  test asserts it): the published copy and the packaged copy had each lost
+  true information — `windows`, `review`, `history show`, `userdata` and the
+  `queue wait` guidance in one, the sweep's session-safety note in the other —
+  and both are back. The "Not implemented" section no longer claims subgraphs
+  or `review` are unimplemented: subgraphs expand when their definition
+  carries nodes, and `review` ships behind the optional Pillow extra.
+
 ## [0.20.0] — 2026-12-19
 
 **`workflow prune`** — the action phase of the topology check. v0.19 gave the
