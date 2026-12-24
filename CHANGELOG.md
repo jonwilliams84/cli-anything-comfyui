@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.20.1] — 2026-12-24
 
 - **`review frames` now guards a dash-prefixed video path.** A file named
   `-i.mp4` (or any path starting with `-`) was passed straight to ffmpeg/ffprobe
