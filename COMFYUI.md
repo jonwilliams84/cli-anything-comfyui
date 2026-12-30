@@ -26,6 +26,10 @@ harness is an HTTP client to the REAL ComfyUI, exactly as the browser is:
     GET  /view                fetch an output by filename/subfolder/type
     GET  /system_stats        versions, argv, devices, VRAM
     GET  /internal/logs       the server's own log lines (newer builds)
+    GET  /settings            the merged settings the UI would load (a free dict)
+    GET|POST /settings/{id}   one setting's value / write one (no delete route)
+    POST /settings            save the WHOLE map — also how `unset` happens
+    GET  /extensions          frontend extensions each loaded pack registered
     GET  /ws                  progress events while a prompt executes
     GET  /userdata?dir=...    list the server's user tree (saved canvases)
     GET|POST|DELETE /userdata/{path}   read / save / delete one file in it
@@ -76,7 +80,9 @@ lines in which **66 re-implement `queue_prompt`, 62 re-implement history polling
 
 ### Command groups
 
-    server     status / features / embeddings / free / interrupt / logs
+    server     status / features / embeddings / free / interrupt / logs,
+               settings list/get/set/unset (the verified settings surface),
+               extensions (the frontend registry behind /extensions)
     nodes      list, search, schema, categories — the 1805 types and what each
                input is called, discoverable by category prefix
     workflow   convert (UI→API, with subgraph expansion), validate, info,
@@ -303,3 +309,45 @@ re-runs.
   Tests skip the composition cases when Pillow is absent and fake the
   ffmpeg/ffprobe binaries at the subprocess seam, so the unit suite runs
   green on a box with neither installed.
+
+### The settings surface: reading and flipping the server's own switches (v0.21.0)
+
+The UI persists every checkbox of its settings dialog into
+`comfy.settings.json` and serves it at `GET /settings` — a FREE-FORM dict, so
+an id nothing in core pre-declares (e.g. one a custom pack invented, or the
+harness's own marker) is as ordinary an entry as `Comfy.DevMode`. That file
+was unreachable until now: an agent driving a shared server could not read,
+flip or revert a single one of them without hand-writing to the user tree —
+and the settings file is NOT in the user tree, it is its own bucket.
+
+- **`server settings list [--query TEXT]`** — the whole map, sorted, with
+  `--query` substring-matching ids case-insensitively. The safe way to look
+  BEFORE a set: an id the map does not carry is not an error, it is a value
+  the UI has never written.
+- **`server settings get ID`** — one value. The direct route
+  (`GET /settings/{id}`) is tried first and the full map is the fallback, so
+  the value is what the UI would load either way; an unset id exits 1 naming
+  the `--query` way out, not a bare HTTP 404.
+- **`server settings set ID VALUE [--raw]`** — the write is VERIFYING. VALUE
+  is JSON when it parses (the `workflow set` rule: `42`, `1.5`, `true`,
+  `[1, 2]` arrive typed) and a string otherwise; `--raw` insists on JSON.
+  The previous value is read first, `POST /settings/{id}` writes the value
+  JSON-encoded, and the map is read BACK — `stored: True` only when what
+  comes back equals what was sent; anything else exits 1 with the value that
+  came back, so a proxy quietly swallowing POSTs can never report success.
+- **`server settings unset ID`** — `POST /settings` has no delete route, so
+  removal is the same move the frontend makes: the whole merged map is saved
+  back WITHOUT the key (`POST /settings` is the one bulk write; the report
+  states how many keys went back). The read-back verifies the id is gone.
+- **`server extensions`** — the sibling registry (`GET /extensions`): the
+  frontend extensions each loaded pack registered. Separate from node TYPES:
+  a pack whose backend half loaded shows up in `nodes list` while its UI half
+  is missing here — and an entry that no longer resolves is a pack worth
+  investigating, because the frontend refuses to boot properly when one of
+  these files 404s.
+
+Every command supports `--json`; the JSON shapes are
+`{count, settings}` (list), `{id, value, via}` (get),
+`{id, value, previous, after, stored}` (set),
+`{id, previous, keys_written, removed}` (unset) and
+`{count, extensions}` (extensions).

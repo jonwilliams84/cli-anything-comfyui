@@ -4538,3 +4538,228 @@ def test_skill_docs_are_byte_identical_copies():
     packaged = root / "cli_anything" / "comfyui" / "skills" / "SKILL.md"
     assert published.is_file() and packaged.is_file()
     assert published.read_bytes() == packaged.read_bytes()
+
+
+# ------------------------------------------- refine v0.21.0: server settings
+
+
+def test_settings_reads_the_merged_map(monkeypatch):
+    reqs = _capture_requests(monkeypatch, payload=b'{"Comfy.PreviewFormat": "webp"}')
+    values = be.ComfyUI().settings()
+    assert values == {"Comfy.PreviewFormat": "webp"}
+    assert reqs[0].get_method() == "GET" and reqs[0].full_url.endswith("/settings")
+
+
+def test_setting_escapes_the_id_so_it_cannot_mutate_the_route(monkeypatch):
+    reqs = _capture_requests(monkeypatch, payload=b'"webp"')
+    assert be.ComfyUI().setting("Comfy.Preview Format") == "webp"
+    url = reqs[0].full_url.split("://", 1)[1]
+    assert url == "127.0.0.1:8188/settings/Comfy.Preview%20Format"
+    assert reqs[0].get_method() == "GET"
+
+
+def test_set_setting_sends_the_value_typed_as_json(monkeypatch):
+    reqs = _capture_requests(monkeypatch, payload=b"")
+    assert be.ComfyUI().set_setting("Comfy.Test", 42) == {}
+    assert reqs[0].get_method() == "POST"
+    assert reqs[0].data == b"42"
+    assert be.ComfyUI().set_setting("Comfy.Test", "webp") == {}
+    assert reqs[1].data == b'"webp"'
+
+
+def test_set_settings_posts_the_whole_map(monkeypatch):
+    reqs = _capture_requests(monkeypatch, payload=b"")
+    be.ComfyUI().set_settings({"a": 1})
+    assert reqs[0].get_method() == "POST" and reqs[0].data == b'{"a": 1}'
+
+
+def test_extensions_reads_the_frontend_registry(monkeypatch):
+    reqs = _capture_requests(
+        monkeypatch, payload=b'["/extensions/core/popup.html", "/extensions/rgthree/config.js"]'
+    )
+    assert be.ComfyUI().extensions() == [
+        "/extensions/core/popup.html",
+        "/extensions/rgthree/config.js",
+    ]
+    assert reqs[0].full_url.endswith("/extensions")
+
+
+def test_a_setting_get_on_a_missing_server_dies_with_the_url(monkeypatch):
+    class Down:
+        def __init__(self, **kw):
+            self.url = "http://127.0.0.1:8188"
+
+        def setting(self, setting_id):
+            raise be.ComfyUnavailable(self.url, "connection refused")
+
+        def settings(self):
+            raise be.ComfyUnavailable(self.url, "connection refused")
+
+    monkeypatch.setattr(cl, "ComfyUI", Down)
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "get", "Comfy.DevMode"])
+    assert r.exit_code == 1 and "No ComfyUI" in r.output
+
+
+class FakeSettingsServer:
+    """Settings the way the real server behaves: the single-value endpoint
+    answers 404 (surfaced as ComfyError) when an id has never been written."""
+
+    def __init__(self, store=None, ignore_writes=False, **kw):
+        self.store = dict(store or {})
+        self.ignore_writes = ignore_writes
+        self.bulk_writes = 0
+
+    def settings(self):
+        return dict(self.store)
+
+    def setting(self, setting_id):
+        if setting_id in self.store:
+            return self.store[setting_id]
+        raise be.ComfyError(f"GET /settings/{setting_id} -> HTTP 404: ")
+
+    def set_setting(self, setting_id, value):
+        if not self.ignore_writes:
+            self.store[setting_id] = value
+        return {}
+
+    def set_settings(self, values):
+        self.bulk_writes += 1
+        if not self.ignore_writes:
+            self.store.clear()
+            self.store.update(values)
+        return {}
+
+    def extensions(self):
+        return ["/extensions/core/popup.html"]
+
+
+def test_server_settings_list_is_sorted_and_counted(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer({"b.id": 2, "a.id": "x"}))
+    d = json.loads(runner.invoke(cl.cli, ["--json", "server", "settings", "list"]).output)
+    assert d["count"] == 2 and list(d["settings"]) == ["a.id", "b.id"]
+    human = runner.invoke(cl.cli, ["server", "settings", "list"])
+    assert human.exit_code == 0 and 'a.id = "x"' in human.output
+
+
+def test_server_settings_list_filters_case_insensitively(monkeypatch):
+    monkeypatch.setattr(
+        cl,
+        "ComfyUI",
+        lambda **kw: FakeSettingsServer({"Comfy.PreviewFormat": "webp", "Comfy.DevMode": True}),
+    )
+    d = json.loads(
+        runner.invoke(
+            cl.cli, ["--json", "server", "settings", "list", "--query", "previewformat"]
+        ).output
+    )
+    assert d["count"] == 1 and d["settings"]["Comfy.PreviewFormat"] == "webp"
+
+
+def test_server_settings_list_refuses_a_non_map(monkeypatch):
+    class Odd:
+        def __init__(self, **kw):
+            pass
+
+        def settings(self):
+            return []
+
+    monkeypatch.setattr(cl, "ComfyUI", Odd)
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "list"])
+    assert r.exit_code == 1 and "not a map" in r.output
+
+
+def test_server_settings_get_reads_the_single_endpoint(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer({"Comfy.DevMode": True}))
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "server", "settings", "get", "Comfy.DevMode"]).output
+    )
+    assert d == {"id": "Comfy.DevMode", "value": True, "via": "endpoint"}
+
+
+def test_server_settings_get_falls_back_to_the_map(monkeypatch):
+    """A server (or proxy) whose single-value route is unusable still answers
+    out of the full map — the value the UI would load either way."""
+
+    class NoEndpoint(FakeSettingsServer):
+        def setting(self, setting_id):
+            raise be.ComfyError("GET /settings/{} -> HTTP 405".format(setting_id))
+
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: NoEndpoint({"Comfy.PreviewFormat": "webp"}))
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "server", "settings", "get", "Comfy.PreviewFormat"]).output
+    )
+    assert d["value"] == "webp" and d["via"] == "map"
+
+
+def test_server_settings_get_on_an_unset_id_names_the_way_out(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer({}))
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "get", "Comfy.DevMode"])
+    assert r.exit_code == 1 and "not set" in r.output and "--query" in r.output
+
+
+def test_server_settings_set_coerces_verifies_and_reports_the_flip(monkeypatch):
+    fake = FakeSettingsServer({"Comfy.PreviewFormat": "png"})
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    r = runner.invoke(
+        cl.cli, ["--json", "server", "settings", "set", "Comfy.PreviewFormat", "webp"]
+    )
+    assert r.exit_code == 0, r.output
+    d = json.loads(r.output)
+    assert d["previous"] == "png" and d["value"] == "webp" and d["after"] == "webp"
+    assert d["stored"] is True and fake.store["Comfy.PreviewFormat"] == "webp"
+    human = runner.invoke(cl.cli, ["server", "settings", "set", "Comfy.PreviewFormat", "png"])
+    assert "png" in human.output and "->" in human.output
+
+
+def test_server_settings_set_types_the_value_and_raw_insists_on_json(monkeypatch):
+    fake = FakeSettingsServer()
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "server", "settings", "set", "c.t", "42"]).output
+    )
+    assert d["value"] == 42, "42 must arrive typed, like `workflow set`"
+    d = json.loads(
+        runner.invoke(
+            cl.cli, ["--json", "server", "settings", "set", "c.s", '"42"', "--raw"]
+        ).output
+    )
+    assert d["value"] == "42", "--raw leaves it a string"
+
+
+def test_server_settings_set_raw_refuses_a_non_json_value(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer())
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "set", "c.t", "not json", "--raw"])
+    assert r.exit_code == 1 and "--raw value is not JSON" in r.output
+
+
+def test_server_settings_set_that_did_not_stick_fails_loudly(monkeypatch):
+    """The whole point of verifying: a proxy that swallows the POST can never
+    report success."""
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer(ignore_writes=True))
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "set", "c.t", "42"])
+    assert r.exit_code == 1 and "still reports" in r.output
+
+
+def test_server_settings_unset_saves_the_map_without_the_key(monkeypatch):
+    fake = FakeSettingsServer({"Comfy.Old": "gone", "Comfy.Keep": 1})
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: fake)
+    d = json.loads(
+        runner.invoke(cl.cli, ["--json", "server", "settings", "unset", "Comfy.Old"]).output
+    )
+    assert d["previous"] == "gone" and d["keys_written"] == 1 and d["removed"] is True
+    assert "Comfy.Old" not in fake.store
+    assert fake.bulk_writes == 1, "unset is the one bulk POST, not a delete"
+
+
+def test_server_settings_unset_on_an_unset_id_says_so(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer())
+    r = runner.invoke(cl.cli, ["--json", "server", "settings", "unset", "c.t"])
+    assert r.exit_code == 1 and "not set" in r.output
+
+
+def test_server_extensions_lists_the_registry(monkeypatch):
+    monkeypatch.setattr(cl, "ComfyUI", lambda **kw: FakeSettingsServer())
+    d = json.loads(runner.invoke(cl.cli, ["--json", "server", "extensions"]).output)
+    assert d["count"] == 1 and d["extensions"] == ["/extensions/core/popup.html"]
+    human = runner.invoke(cl.cli, ["server", "extensions"])
+    assert human.exit_code == 0 and "popup.html" in human.output

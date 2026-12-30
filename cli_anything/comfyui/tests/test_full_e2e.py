@@ -22,7 +22,7 @@ import pytest
 from cli_anything.comfyui import __version__ as CLI_VERSION
 from cli_anything.comfyui.core import run as run_core
 from cli_anything.comfyui.core import workflow as wf
-from cli_anything.comfyui.utils.comfyui_backend import ComfyUI, outputs_of
+from cli_anything.comfyui.utils.comfyui_backend import ComfyError, ComfyUI, outputs_of
 
 #: Jon's saved canvases, archived during the 2026-09-05 WSL->Windows migration.
 CORPUS = "/mnt/e/ai-video-archive/workbench/workflows/comfyui-saved"
@@ -1122,3 +1122,88 @@ class TestCLIPruneSubprocess:
         )
         d = json.loads(self._run(["--json", "--session", sess, "workflow", "prune"]).stdout)
         assert d["pruned"] is False and d["removed_count"] == 0 and d["nodes_after"] == 2
+
+
+# ------------------------------------------- refine v0.21.0: server settings
+
+
+def test_settings_surface_is_a_map(client):
+    """GET /settings — the free-form dict the UI loads, ids nothing in core
+    pre-declares included."""
+    settings = client.settings()
+    assert isinstance(settings, dict), f"unexpected /settings reply: {str(settings)[:200]}"
+    print(f"\n  {len(settings)} setting(s) stored")
+
+
+def test_extensions_is_a_list_loaded_from_packs(client):
+    extensions = client.extensions()
+    assert isinstance(extensions, list), f"unexpected /extensions reply: {str(extensions)[:200]}"
+    assert all(isinstance(e, str) for e in extensions)
+    print(f"\n  {len(extensions)} frontend extension(s) registered")
+
+
+def test_a_setting_round_trips_and_is_removed(client):
+    """POST /settings/{id} must land; removal is a full-map save WITHOUT the
+    key, the same move the frontend makes — there is no delete route. Any
+    pre-existing value is restored by the end of the test."""
+    key = "cli_anything.test.marker"
+    before = client.settings()
+    assert isinstance(before, dict), f"unexpected /settings reply: {str(before)[:200]}"
+    previous = before.get(key)
+    marker = {"set_by": "cli-anything-comfyui e2e", "previous": previous}
+    try:
+        client.set_setting(key, marker)
+        after = client.settings()
+        assert after.get(key) == marker, f"POST /settings/{key} did not land"
+        try:
+            via_endpoint = client.setting(key)
+        except ComfyError:
+            print("\n  single-value endpoint unusable here; the full map answers")
+        else:
+            assert via_endpoint == marker
+    finally:
+        if previous is not None:
+            client.set_setting(key, previous)
+        else:
+            client.set_settings({k: v for k, v in client.settings().items() if k != key})
+    final = client.settings()
+    if previous is None:
+        assert key not in final, "the marker must be gone after the map save"
+    else:
+        assert final[key] == previous
+
+
+class TestCLISettingsSubprocess:
+    """The settings surface through the installed CLI, like an agent uses it."""
+
+    CLI_BASE = _resolve_cli("cli-anything-comfyui")
+
+    def _run(self, args, check=True):
+        proc = subprocess.run(
+            self.CLI_BASE + args, capture_output=True, text=True, timeout=600, check=False
+        )
+        if check:
+            assert proc.returncode == 0, f"{args} -> {proc.returncode}\n{proc.stderr[-2000:]}"
+        return proc
+
+    def test_settings_list_and_query_and_get(self):
+        d = json.loads(self._run(["--json", "server", "settings", "list"]).stdout)
+        assert d["count"] >= 0 and isinstance(d["settings"], dict)
+        if not d["count"]:
+            return
+        any_id = next(iter(d["settings"]))
+        expected = d["settings"][any_id]
+        d = json.loads(self._run(["--json", "server", "settings", "get", any_id]).stdout)
+        assert d["id"] == any_id
+        assert d["value"] == expected, "the single get must read what list showed"
+
+    def test_settings_get_unset_exits_1(self):
+        proc = self._run(
+            ["--json", "server", "settings", "get", "cli_anything.e2e.definitely.unset"],
+            check=False,
+        )
+        assert proc.returncode != 0 and "not set" in (proc.stdout + proc.stderr)
+
+    def test_extensions_json(self):
+        d = json.loads(self._run(["--json", "server", "extensions"]).stdout)
+        assert d["count"] >= 0 and isinstance(d["extensions"], list)

@@ -1,3 +1,3 @@
 """cli-anything-comfyui — a command-line interface to a running ComfyUI."""
 
-__version__ = "0.20.1"
+__version__ = "0.21.0"

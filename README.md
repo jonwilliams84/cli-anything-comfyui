@@ -30,6 +30,9 @@ cli-anything-comfyui --version
 ```bash
 cli-anything-comfyui server status              # version, devices, free VRAM
 cli-anything-comfyui server features            # the server's feature flags
+cli-anything-comfyui server settings list       # the settings the UI would load
+cli-anything-comfyui server settings set Comfy.PreviewFormat webp  # flip one, verified
+cli-anything-comfyui server extensions          # frontend extensions the packs registered
 cli-anything-comfyui nodes schema KSampler      # inputs: which are widgets, which are links
 cli-anything-comfyui nodes categories           # category prefixes installed here, with counts
 cli-anything-comfyui workflow deps my.json      # which node packs this canvas needs
@@ -103,6 +106,21 @@ finding, not a failure: it exits 0, so `workflow orphans && run` composes.
 report lists, keeping exactly the cone that renders — `-o live.json` writes it,
 and `--load` (the default) also replaces the session graph so `run` picks it
 up. With no output node it refuses rather than deleting every node.
+
+**Flipping the server's own switches.** The UI stores its settings in
+`comfy.settings.json` as a FREE-FORM dict — ids nothing in core pre-declares —
+and `POST /settings` is the surface behind every checkbox in the UI's settings
+dialog. `server settings list --query` reads that map (`server settings get`
+falls back to it when a server's single-value route answers oddly), and
+`server settings set ID VALUE` writes one id and then READS IT BACK, exiting 1
+when the value did not land — a proxy that swallows the POST can never report
+success. VALUES are JSON when they parse (so `42`, `1.5`, `true` arrive typed)
+and strings otherwise, the rule `workflow set` already uses; `--raw` insists on
+JSON. Removing a setting is `server settings unset` — the API has no delete, so
+it saves the whole merged map WITHOUT the key, exactly what the frontend does.
+`server extensions` is the sibling registry: which frontend extensions the
+loaded packs registered — a pack whose UI half failed to load shows up in
+`nodes list` but not here.
 
 **Not lying about what happened.** Outputs are read from every bucket — images,
 gifs, videos, audio — because code that reads only `images` finds nothing for

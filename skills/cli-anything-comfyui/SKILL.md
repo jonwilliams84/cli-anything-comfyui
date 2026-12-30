@@ -20,7 +20,11 @@ Desktop app, or `python main.py --listen 0.0.0.0 --port 8188`) or set
 
 ## Command groups
 
-- `server` — `status`, `free` (unload models / free VRAM), `interrupt`, `logs`
+- `server` — `status`, `free` (unload models / free VRAM), `interrupt`, `logs`,
+  `extensions` (the frontend registry behind /extensions), `settings` —
+  `list [--query TEXT]`, `get <id>`, `set <id> <value> [--raw]` (VERIFIED: the
+  map is read back and a set that did not stick exits 1), `unset <id>` (the
+  whole map is saved back without the key — POST /settings has no delete)
 - `nodes` — `list`, `search <text>`, `schema <ClassType>`
 - `workflow` — `convert`, `deps`, `info`, `find`, `set`, `unset`, `validate`,
   `export`, `diff`, `graph`, `orphans`, `prune` (`orphans` names the dead
@@ -111,6 +115,9 @@ each. Read it before debugging from first principles.
 - `workflow info` → `{nodes, output_nodes[], by_class_type{}}`
 - `workflow diff` → `{baseline, same, added[], removed[], changed[{node, class_type, changes[{input, from, to}]}]}`
 - `run` → `{prompt_id, elapsed_s, output_count, outputs[{bucket, filename, subfolder, type}]}`
+- `settings list` → `{count, settings{}}` · `settings get` → `{id, value, via}` ·
+  `settings set` → `{id, value, previous, after, stored}` ·
+  `settings unset` → `{id, previous, keys_written, removed}`
 - `nodes schema X` → `inputs[{name, type, widget, control_after_generate, default, choices}]`
 
 ## Not implemented

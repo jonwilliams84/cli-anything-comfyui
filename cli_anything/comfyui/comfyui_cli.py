@@ -26,7 +26,7 @@ from cli_anything.comfyui.utils.comfyui_backend import (
     outputs_of,
 )
 
-__version__ = "0.20.1"
+__version__ = "0.21.0"
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
 
@@ -243,6 +243,200 @@ def server_embeddings(ctx, json_):
         {"count": len(items), "items": items},
         [f"{len(items)} embedding(s)"] + [f"  {i}" for i in items[:40]],
     )
+
+
+@server.command("extensions")
+@json_option
+@click.pass_context
+def server_extensions(ctx, json_):
+    """The frontend extensions the loaded packs registered (/extensions).
+
+    A separate registry from node TYPES: a pack whose backend half loaded
+    shows up in `nodes list` while its UI half can still be missing. The
+    frontend also refuses to boot properly when one of these files 404s,
+    so an entry here that no longer resolves is a pack worth investigating.
+    """
+    _merge_json(ctx, json_)
+    try:
+        res = client(ctx).extensions()
+    except ComfyError as exc:
+        die(str(exc))
+    items = res if isinstance(res, list) else list(res or {})
+    emit(
+        ctx,
+        {"count": len(items), "extensions": items},
+        [f"{len(items)} extension(s)"] + [f"  {i}" for i in items[:20]],
+    )
+
+
+def _short(value, width=60):
+    """One line per setting in human output: JSON-quoted, then clipped."""
+    text = _json.dumps(value, default=str)
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+# ------------------------------------------------------------------- settings
+
+
+@server.group()
+def settings():
+    """The server's persisted settings: read one, flip one, remove one.
+
+    The UI stores these in `comfy.settings.json` as a FREE-FORM dict — ids
+    nothing in core knows are ordinary entries, so a custom pack's switch
+    reads back through the same three commands. Set is VERIFYING: after a
+    `POST /settings/{id}` the map is read back and the command exits 1 when
+    the value did not land, so a proxy quietly swallowing PUT/POST can never
+    report success.
+    """
+
+
+@settings.command("list")
+@click.option("--query", default=None, help="Only ids containing this text, case-insensitive.")
+@json_option
+@click.pass_context
+def settings_list(ctx, query, json_):
+    """Every setting the server carries (/settings).
+
+    The safe way to look BEFORE a set: an id the map does not carry is not
+    an error, it is a value the UI has never written.
+    """
+    _merge_json(ctx, json_)
+    try:
+        values = client(ctx).settings()
+    except ComfyError as exc:
+        die(str(exc))
+    if not isinstance(values, dict):
+        die(f"/settings answered {type(values).__name__}, not a map — is this really ComfyUI?")
+    if query:
+        values = {k: v for k, v in values.items() if query.lower() in k.lower()}
+    else:
+        values = dict(values)
+    items = {k: values[k] for k in sorted(values)}
+    lines = [f"{len(items)} setting(s)"]
+    for k, v in items.items():
+        lines.append(f"  {k} = {_short(v)}")
+    emit(ctx, {"count": len(items), "settings": items}, lines)
+
+
+@settings.command("get")
+@click.argument("setting_id")
+@json_option
+@click.pass_context
+def settings_get(ctx, setting_id, json_):
+    """One setting's value. Unset is an error, naming the way out.
+
+    Tries the single-value endpoint (`GET /settings/{id}`) first and falls
+    back to the full map for a server whose single route answers oddly —
+    either way the value is what the UI would load.
+    """
+    _merge_json(ctx, json_)
+    c = client(ctx)
+    try:
+        value = c.setting(setting_id)
+        via = "endpoint"
+    except ComfyError:
+        try:
+            full = c.settings()
+        except ComfyError as exc:
+            die(str(exc))
+        if not isinstance(full, dict) or setting_id not in full:
+            die(
+                f"setting {setting_id!r} is not set — `server settings list --query <text>` "
+                "names what is."
+            )
+        value = full[setting_id]
+        via = "map"
+    emit(ctx, {"id": setting_id, "value": value, "via": via}, f"{setting_id} = {_short(value)}")
+
+
+@settings.command("set")
+@click.argument("setting_id")
+@click.argument("value")
+@click.option("--raw", is_flag=True, default=False, help="VALUE is JSON, used verbatim.")
+@json_option
+@click.pass_context
+def settings_set(ctx, setting_id, value, raw, json_):
+    """Set one setting and verify the server took it.
+
+    VALUE is JSON when it parses (so 42, 1.5, true and [1, 2] arrive typed)
+    and a string otherwise — the rule `workflow set` already uses. --raw
+    insists on JSON, for values like the string "42". `--json` reports
+    {id, value, previous, after, stored}; a set that did not stick exits 1
+    carrying the value that came back instead.
+    """
+    _merge_json(ctx, json_)
+    parsed = _strict_json(value) if raw else _coerce(value)
+    c = client(ctx)
+    try:
+        before = c.settings()
+        previous = before.get(setting_id) if isinstance(before, dict) else None
+    except ComfyError as exc:
+        die(str(exc))
+    try:
+        c.set_setting(setting_id, parsed)
+    except ComfyError as exc:
+        die(str(exc))
+    try:
+        after = c.settings().get(setting_id)
+    except ComfyError as exc:
+        die(str(exc))
+    stored = after == parsed
+    payload = {
+        "id": setting_id,
+        "value": parsed,
+        "previous": previous,
+        "after": after,
+        "stored": stored,
+    }
+    if not stored:
+        die(
+            f"the server accepted the write but still reports {_short(after)} for "
+            f"{setting_id!r} — check what sits between this shell and ComfyUI"
+        )
+    emit(ctx, payload, f"{setting_id}: {_short(previous)} -> {_short(after)}")
+
+
+@settings.command("unset")
+@click.argument("setting_id")
+@json_option
+@click.pass_context
+def settings_unset(ctx, setting_id, json_):
+    """Remove a setting: save the map back WITHOUT the key.
+
+    `POST /settings` has no delete; this is the same move the frontend
+    makes — it saves the whole merged map minus the one id, so the write is
+    a full replacement and the report says how many keys went back.
+    """
+    _merge_json(ctx, json_)
+    c = client(ctx)
+    try:
+        full = c.settings()
+    except ComfyError as exc:
+        die(str(exc))
+    if not isinstance(full, dict):
+        die(f"/settings answered {type(full).__name__}, not a map — is this really ComfyUI?")
+    if setting_id not in full:
+        die(f"setting {setting_id!r} is not set — nothing to unset.")
+    remaining = {k: v for k, v in full.items() if k != setting_id}
+    dropped = full[setting_id]
+    try:
+        c.set_settings(remaining)
+    except ComfyError as exc:
+        die(str(exc))
+    try:
+        gone = setting_id not in (c.settings() or {})
+    except ComfyError as exc:
+        die(str(exc))
+    payload = {
+        "id": setting_id,
+        "previous": dropped,
+        "keys_written": len(remaining),
+        "removed": gone,
+    }
+    if not gone:
+        die(f"the server accepted the write but still reports {setting_id!r} in the map")
+    emit(ctx, payload, f"{setting_id}: removed ({len(remaining)} key(s) written back)")
 
 
 # ----------------------------------------------------------------------- nodes
@@ -1206,6 +1400,14 @@ def _coerce(text):
         return _json.loads(text)
     except ValueError:
         return text
+
+
+def _strict_json(text):
+    """`--raw` values MUST parse as JSON — `"42"` is the string, `42` is not."""
+    try:
+        return _json.loads(text)
+    except ValueError as exc:
+        die(f"--raw value is not JSON ({text[:40]!r}): {exc}")
 
 
 def _build_variants(params, cross, plan_path):

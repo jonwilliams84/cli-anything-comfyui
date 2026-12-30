@@ -157,6 +157,41 @@ class ComfyUI:
     def features(self):
         return self._request("GET", "/features")
 
+    def settings(self):
+        """`GET /settings` — the merged settings map the UI would load.
+
+        The settings file (`comfy.settings.json`) is a FREE-FORM dict: an
+        id nothing in core knows is an ordinary entry, so this is the read
+        side of every switch the UI can flip, including ones a custom pack
+        invented.
+        """
+        return self._request("GET", "/settings")
+
+    def setting(self, setting_id):
+        """`GET /settings/{id}` — one value; the server answers 404 when
+        the id is unset. The id is quoted with `safe=""` so ids carrying
+        `/` or `:` cannot mutate the route shape."""
+        return self._request("GET", "/settings/" + urllib.parse.quote(setting_id, safe=""))
+
+    def set_setting(self, setting_id, value):
+        """`POST /settings/{id}` — set ONE setting; the body is the value,
+        JSON-encoded, so floats and booleans arrive typed."""
+        return self._request(
+            "POST", "/settings/" + urllib.parse.quote(setting_id, safe=""), data=value
+        )
+
+    def set_settings(self, values):
+        """`POST /settings` — save the WHOLE map. The API has no delete:
+        the frontend removes a setting by saving the map WITHOUT the key,
+        and that is all `server settings unset` can honestly do either."""
+        return self._request("POST", "/settings", data=values)
+
+    def extensions(self):
+        """`GET /extensions` — the frontend extensions that have loaded;
+        that is a separate registry from packs: a pack whose UI half failed
+        to load shows up in `/object_info` but not here."""
+        return self._request("GET", "/extensions")
+
     def object_info(self, node_class=None):
         path = f"/object_info/{urllib.parse.quote(node_class)}" if node_class else "/object_info"
         return self._request("GET", path, timeout=max(self.timeout, 120))

@@ -2,6 +2,55 @@
 
 All notable changes to this project are documented here.
 
+## [0.21.0] — 2026-12-30
+
+**The settings surface** — `server settings list/get/set/unset` and
+`server extensions`. The UI persists every checkbox of its settings dialog into
+`comfy.settings.json` and serves it at `GET /settings` as a FREE-FORM dict — an
+id a custom pack invented is as ordinary an entry as `Comfy.DevMode` — and no
+command could read that map, write one id or remove one. An agent driving a
+shared server could not read, flip or revert a single switch without
+hand-editing the file. `GET /extensions`, the frontend-extensions registry
+(the pack's OTHER half: a pack whose backend loaded can still be missing its
+UI), was likewise unwrapped.
+
+- **`server settings list [--query TEXT]`** — the whole merged map, sorted,
+  with `--query` matching ids case-insensitively. An id the map does not carry
+  is not an error: it is a value the UI has never written. A non-map answer is
+  a loud refusal naming the suspicion, not a crash.
+- **`server settings get ID`** — one value, `{id, value, via}`. The direct
+  route (`GET /settings/{id}`) is tried first and the full map is the
+  fallback, so the value is what the UI would load either way; an unset id
+  exits 1 naming the `--query` way out instead of a bare HTTP 404.
+- **`server settings set ID VALUE [--raw]`** — the write is VERIFYING. VALUE
+  is JSON when it parses and a string otherwise (the rule `workflow set`
+  already uses, so `42`, `1.5`, `true`, `[1, 2]` arrive typed); `--raw`
+  insists on JSON for values like the string `"42"`. The previous value is
+  read first, `POST /settings/{id}` writes the value JSON-encoded, and the map
+  is read BACK: `stored: True` only when what came back equals what was sent —
+  anything else exits 1 with the value that came back, so a proxy quietly
+  swallowing POSTs can never report success.
+- **`server settings unset ID`** — `POST /settings` has no delete route, so
+  removal is the same move the frontend makes: the whole merged map saved back
+  WITHOUT the key (the report says how many keys went back), then verified by
+  a read-back. An unset id says so instead of writing.
+- **`server extensions`** — `{count, extensions}`: which frontend extensions
+  the loaded packs registered. An entry here that no longer resolves is a pack
+  worth investigating — the frontend refuses to boot properly when one of
+  these files 404s.
+- New backend methods in `utils/comfyui_backend.py`: `settings`, `setting`
+  (ids quoted with `safe=""` so punctuation cannot mutate the route shape),
+  `set_setting`, `set_settings`, `extensions` — thin transport next to
+  `features()`, no new core module; the converter is untouched.
+- Why it matters: the settings dialog is the one remaining read/write surface
+  of a running server whose only wrapper was the browser. Read a switch
+  before touching it (`settings list --query`), flip it (`settings set`),
+  revert it (`settings unset`) — each verified against what the server
+  reports back.
+- 19 new unit tests in `test_core.py` (308 total) and 6 new E2E tests in
+  `test_full_e2e.py` (54 total); CI gate green (coverage 97.5%, ruff, bandit
+  clean).
+
 ## [0.20.1] — 2026-12-24
 
 - **`review frames` now guards a dash-prefixed video path.** A file named
