@@ -12,8 +12,8 @@ RTX 3090, reachable from WSL at `127.0.0.1:8188`, 1805 node types installed.
 
 ## Inventory plan
 
-- `test_core.py` — 287 unit tests, synthetic graphs and a fake client, no server
-- `test_full_e2e.py` — 51 tests against the real server, including subprocess
+- `test_core.py` — 308 unit tests, synthetic graphs and a fake client, no server
+- `test_full_e2e.py` — 54 tests against the real server, including subprocess
 
 ## Unit test plan (`test_core.py`)
 
@@ -724,3 +724,44 @@ the VRAM the live render loses to a CUDA OOM.
   the same harness's `validate` accepts, and an all-live graph changing
   nothing.
 - Unit suite: 287 passed; CI gate green (coverage, ruff, bandit clean).
+
+## 2026-12-30 — v0.21.0: the settings surface (`server settings`, `server extensions`)
+
+**Gap:** the UI persists every checkbox of its settings dialog into
+`comfy.settings.json` and serves it at `GET /settings` — a FREE-FORM dict where
+an id nothing in core pre-declares is an ordinary entry. No command read that
+map, wrote one id (`POST /settings/{id}`) or removed one (there is no delete
+route; the frontend saves the whole map minus the key), and `GET /extensions` —
+the frontend-extensions registry, a separate half of a pack from its node
+TYPES — was likewise unwrapped. An agent driving a shared server could not
+read, flip or revert a single switch.
+
+- **`server settings list [--query TEXT]`** — the whole merged map, sorted,
+  `--query` matching ids case-insensitively. A non-map answer (an old build or
+  a proxy) is a loud refusal, not a crash.
+- **`server settings get ID`** — the single-value endpoint first, the full map
+  as fallback (`via: endpoint|map`); an unset id exits 1 naming `--query`.
+- **`server settings set ID VALUE [--raw]`** — the `workflow set` coercion rule
+  (JSON when it parses, else a string; `--raw` insists on JSON), the previous
+  value read first, the write then verified by READING THE MAP BACK:
+  `stored: True` only when what came back equals what was sent. A set that did
+  not stick exits 1 — a proxy swallowing POSTs can never report success.
+- **`server settings unset ID`** — the one bulk `POST /settings` (the map
+  saved back without the key), verified; an unset id says so instead of
+  writing.
+- **`server extensions`** — `{count, extensions}`.
+- New backend methods in `utils/comfyui_backend.py`: `settings`, `setting`
+  (the id is quoted with `safe=""` so punctuation cannot mutate the route),
+  `set_setting`, `set_settings`, `extensions`. No new core module — the
+  converter is untouched; all five are thin transport, like `features`.
+- 19 new unit tests in `test_core.py` (308 total, all passing): the GET routes
+  and their shapes, id-quoting, the JSON-encoded POST bodies (typed values,
+  `--raw` strings, the bulk map), the map fallback on a broken single-value
+  endpoint, the unset-refusal paths, the verifying-set failure path, the
+  non-map refusal, and the server-down exit carrying the URL.
+- 6 new E2E tests in `test_full_e2e.py` (not part of the CI gate, real server
+  as always): the map and the extensions registry read off the live server, a
+  marker setting written and restored (any pre-existing value respected, the
+  unset verified), and the installed CLI listing, getting, refusing an unset
+  id and listing extensions through a subprocess.
+- Unit suite: 308 passed; CI gate green (coverage 97.5%, ruff, bandit clean).
